@@ -43,6 +43,7 @@ import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 
 class HDFilmCehennemiProvider : DynamicMainAPI(SPEC) {
+    override var mainUrl = "https://www.hdfilmcehennemi.is"
     override var name = "HDFilmCehennemi"
     override val hasMainPage = true
     override var lang = "tr"

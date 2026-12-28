@@ -42,6 +42,7 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 class DiziBoxProvider : DynamicMainAPI(SPEC) {
+    override var mainUrl = "https://www.dizibox.live"
     override var name = "DiziBox"
     override val hasMainPage = true
     override var lang = "tr"

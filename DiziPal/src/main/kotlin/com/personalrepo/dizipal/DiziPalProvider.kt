@@ -42,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class DiziPalProvider : DynamicMainAPI(SPEC) {
+    override var mainUrl              = "https://dizipal1613.com"
     override var name                 = "DiziPal"
     override val hasMainPage          = true
     override var lang                 = "tr"
