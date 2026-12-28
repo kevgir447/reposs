@@ -1,12 +1,18 @@
 package com.personalrepo.shared
 
+import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
+import com.lagradost.cloudstream3.network.WebViewResolver
 
 /** SharedPreferences tabanlı kalıcı depo: son doğrulanmış yapılandırma uygulama yeniden açılsa da korunur. */
 class PrefsStore(private val prefs: SharedPreferences) : KeyValueStore {
@@ -50,16 +56,19 @@ object SourcesDialog {
             ).show()
         }
         Thread {
-            val lines = specs.map { spec ->
-                val r = try {
+            val results = specs.map { spec ->
+                spec to try {
                     SourcesRuntime.resolver.resolve(spec, forceRefresh = force)
                 } catch (e: Exception) {
                     null
                 }
+            }
+            val lines = results.map { (spec, r) ->
                 val head = "• ${spec.displayName}"
                 if (r == null) "$head\n  hata: çözümleyici başlatılamadı"
                 else "$head\n  adres: ${r.baseUrl ?: "yok"}\n  durum: ${r.origin}\n  ${r.message}"
             }
+            val firstUrl = results.firstOrNull()?.second?.baseUrl
             ui.post {
                 try {
                     AlertDialog.Builder(context)
@@ -68,6 +77,13 @@ object SourcesDialog {
                             (listOfNotNull(versionLabel?.let { "Eklenti sürümü: $it" }) + lines).joinToString("\n\n")
                         )
                         .setPositiveButton("Yenile") { _, _ -> show(context, specs, force = true, versionLabel = versionLabel) }
+                        .apply {
+                            if (!firstUrl.isNullOrBlank()) {
+                                setNeutralButton("Doğrula (WebView)") { _, _ ->
+                                    openVerifyWebView(context, firstUrl)
+                                }
+                            }
+                        }
                         .setNegativeButton("Kapat", null)
                         .show()
                 } catch (e: Exception) {
@@ -75,5 +91,46 @@ object SourcesDialog {
                 }
             }
         }.start()
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun openVerifyWebView(context: Context, url: String) {
+        try {
+            val wv = WebView(context)
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            runCatching { cm.setAcceptThirdPartyCookies(wv, true) }
+            wv.settings.javaScriptEnabled = true
+            wv.settings.domStorageEnabled = true
+            WebViewResolver.webViewUserAgent?.let { wv.settings.userAgentString = it }
+            wv.layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (context.resources.displayMetrics.heightPixels * 0.7).toInt()
+            )
+            wv.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, finishedUrl: String?) {
+                    runCatching { cm.flush() }
+                }
+            }
+            wv.loadUrl(url)
+
+            AlertDialog.Builder(context)
+                .setTitle("Cloudflare Doğrulaması")
+                .setView(wv)
+                .setPositiveButton("Tamamlandı") { _, _ ->
+                    runCatching {
+                        cm.flush()
+                        wv.destroy()
+                    }
+                    Toast.makeText(context, "Oturum çerezleri kaydedildi", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("İptal") { _, _ ->
+                    runCatching { wv.destroy() }
+                }
+                .show()
+        } catch (e: Exception) {
+            Log.w("PersonalRepo", "Doğrulama WebView açılamadı: ${e.message}")
+            Toast.makeText(context, "WebView açılamadı: ${e.message}", Toast.LENGTH_LONG).show()
+        }
     }
 }
