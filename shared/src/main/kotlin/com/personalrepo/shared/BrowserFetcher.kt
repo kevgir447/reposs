@@ -55,6 +55,8 @@ object BrowserFetcher {
     private var webView: WebView? = null
     private var pageWaiter: CompletableDeferred<Unit>? = null
     private var loadingOrigin: String? = null
+    @Volatile private var lastSeenUrl: String = ""
+    @Volatile private var lastSeenTitle: String = ""
 
     @Volatile
     private var readyOrigin: String? = null
@@ -130,6 +132,8 @@ object BrowserFetcher {
                     val wv = webView ?: createWebView(context).also { webView = it }
                     pageWaiter = waiter
                     loadingOrigin = origin
+                    lastSeenUrl = ""
+                    lastSeenTitle = ""
                     wv.loadUrl("$origin/")
                 } catch (e: Throwable) {
                     waiter.completeExceptionally(IOException("WebView açılamadı: ${e.message}"))
@@ -139,7 +143,10 @@ object BrowserFetcher {
                 withTimeout(ORIGIN_TIMEOUT_MS) { waiter.await() }
             } catch (e: TimeoutCancellationException) {
                 if (pageWaiter === waiter) pageWaiter = null
-                throw IOException("Site tarayıcıda da açılamadı (Cloudflare doğrulaması geçilemedi)")
+                throw IOException(
+                    "Site tarayıcıda da açılamadı (Cloudflare doğrulaması geçilemedi). " +
+                        "[origin=$origin, lastUrl=$lastSeenUrl, lastTitle=$lastSeenTitle]"
+                )
             }
             readyOrigin = origin
             Log.d(TAG, "Tarayıcı kökeni hazır: $origin")
@@ -158,16 +165,22 @@ object BrowserFetcher {
         wv.addJavascriptInterface(Bridge(), BRIDGE)
         wv.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String?) {
-                if (url == null || runCatching { originOf(url) }.getOrNull() != loadingOrigin) return
+                if (url == null) return
+                lastSeenUrl = url
+                val currentOrigin = runCatching { originOf(url) }.getOrNull() ?: return
+                val expectedOrigin = loadingOrigin ?: return
+                if (!sameSiteOrigin(currentOrigin, expectedOrigin)) return
                 // Cloudflare/güvenlik doğrulama sayfasıysa kendi kendine çözülüp yeniden yükler; bekle.
                 view.evaluateJavascript("document.title") { title ->
                     val t = title ?: ""
+                    lastSeenTitle = t
                     val isChallenge = t.contains("Just a moment", true) ||
                         t.contains("Bir dakika", true) ||
                         t.contains("Attention Required", true) ||
                         t.contains("Güvenlik taraması", true)
                     if (!isChallenge) {
                         runCatching { cm.flush() }
+                        loadingOrigin = currentOrigin
                         pageWaiter?.complete(Unit)
                     }
                 }
@@ -192,6 +205,12 @@ object BrowserFetcher {
             }
         }
         return wv
+    }
+
+    private fun sameSiteOrigin(a: String, b: String): Boolean {
+        val ua = runCatching { URI(a).host?.lowercase()?.removePrefix("www.") }.getOrNull() ?: return false
+        val ub = runCatching { URI(b).host?.lowercase()?.removePrefix("www.") }.getOrNull() ?: return false
+        return ua == ub
     }
 
     private fun originOf(url: String): String {

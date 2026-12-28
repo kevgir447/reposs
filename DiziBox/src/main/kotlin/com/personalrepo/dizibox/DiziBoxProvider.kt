@@ -116,6 +116,11 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
             Log.w(TAG, "Doğrudan istek ${res.code} ile engellendi, tarayıcıya geçiliyor: $host")
             markBrowserHost(host)
         }
+        runCatching {
+            val cm = android.webkit.CookieManager.getInstance()
+            DEFAULT_COOKIES.forEach { (k, v) -> cm.setCookie(base, "$k=$v; Path=/") }
+            cm.flush()
+        }
         val r = BrowserFetcher.fetch(url, method = "GET", headers = extraHeaders)
         if (looksLikeChallenge(r.status, null, r.body)) throw IOException(CF_FAILED_MESSAGE)
         if (r.status !in 200..299) throw IOException("DiziBox tarayıcı HTTP ${r.status}: $url")
