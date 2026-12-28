@@ -1,0 +1,8 @@
+{
+  "name": "PersonalCloudStreamRepo",
+  "description": "Kişisel CloudStream eklenti deposu. Kaynak adresleri sources.json üzerinden dinamik yönetilir.",
+  "manifestVersion": 1,
+  "pluginLists": [
+    "https://raw.githubusercontent.com/kevgir447/reposs/builds/plugins.json"
+  ]
+}

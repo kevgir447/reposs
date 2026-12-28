@@ -1,0 +1,66 @@
+[
+    {
+        "fileHash": "sha256-e0de2ce4fbab2c4113f0f60d2863826a029d030d057a4cdd3e1f365e2dfe575b",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/kevgir447/reposs",
+        "fileSize": 95655,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "keyiflerolsun",
+            "PersonalCloudStreamRepo"
+        ],
+        "tvTypes": [
+            "TvSeries"
+        ],
+        "version": 18,
+        "internalName": "DiziBox",
+        "description": "[v18] DiziBox yabanc\u0131 ve yerli dizilerini dinamik adres ve Cloudflare deste\u011fiyle sunar. Adres sources.json'dan gelir.",
+        "url": "https://raw.githubusercontent.com/kevgir447/reposs/builds/DiziBox.cs3",
+        "name": "DiziBox"
+    },
+    {
+        "fileHash": "sha256-e8af21caa8a24b9740ed971edcc7c02c2f23d925848a7d62a06c1d8e0d598fe7",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/kevgir447/reposs",
+        "fileSize": 97485,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "keyiflerolsun",
+            "muratcesmecioglu",
+            "PersonalCloudStreamRepo"
+        ],
+        "tvTypes": [
+            "TvSeries",
+            "Movie"
+        ],
+        "version": 12,
+        "internalName": "DiziPal",
+        "description": "[v12] en yeni dizileri g\u00fcvenli ve h\u0131zl\u0131 \u015fekilde sunar. Adres sources.json'dan gelir.",
+        "url": "https://raw.githubusercontent.com/kevgir447/reposs/builds/DiziPal.cs3",
+        "name": "DiziPal"
+    },
+    {
+        "fileHash": "sha256-700c77c0d1f5bbc2175364cc8aa031c9d99fa8169ad3636adb4735c98ca33786",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/kevgir447/reposs",
+        "fileSize": 78744,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "keyiflerolsun",
+            "hexated",
+            "PersonalCloudStreamRepo"
+        ],
+        "tvTypes": [
+            "Movie",
+            "TvSeries"
+        ],
+        "version": 13,
+        "internalName": "HDFilmCehennemi",
+        "description": "[v13] HDFilmCehennemi film ve dizilerini dinamik adres ve Cloudflare deste\u011fiyle sunar. Adres sources.json'dan gelir.",
+        "url": "https://raw.githubusercontent.com/kevgir447/reposs/builds/HDFilmCehennemi.cs3",
+        "name": "HDFilmCehennemi"
+    }
+]
