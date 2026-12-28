@@ -1,0 +1,32 @@
+{
+  "generatedAt": "2026-12-28T09:41:45Z",
+  "sources": {
+    "dizipal": {
+      "url": "https://dizipal1613.com",
+      "checkedAt": "2026-12-28T09:41:45Z",
+      "httpStatus": 403,
+      "state": "cf_challenge",
+      "error": "Cloudflare doğrulaması (HTTP 403)",
+      "ok": false,
+      "responseMs": 547
+    },
+    "hdfilmcehennemi": {
+      "url": "https://www.hdfilmcehennemi.is",
+      "checkedAt": "2026-12-28T09:41:46Z",
+      "httpStatus": 403,
+      "state": "cf_challenge",
+      "error": "Cloudflare doğrulaması (HTTP 403)",
+      "ok": false,
+      "responseMs": 233
+    },
+    "dizibox": {
+      "url": "https://www.dizibox.live",
+      "checkedAt": "2026-12-28T09:41:46Z",
+      "httpStatus": 403,
+      "state": "cf_challenge",
+      "error": "Cloudflare doğrulaması (HTTP 403)",
+      "ok": false,
+      "responseMs": 234
+    }
+  }
+}
