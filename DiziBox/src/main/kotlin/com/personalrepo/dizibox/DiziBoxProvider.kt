@@ -191,6 +191,33 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
                 }
             }
         }
+        // Fallback: DiziBox tema sınıfı değiştiyse görselli dizi/bölüm kartlarını yakala.
+        if (home.isEmpty()) {
+            document.select("article a[href], div.poster a[href], div.item a[href], a.poster[href]").forEach { link ->
+                val href = fixAbsolute(base, link.attr("href")) ?: return@forEach
+                if (EXCLUDED_PATH_PARTS.any { href.contains(it, ignoreCase = true) }) return@forEach
+                if (!href.startsWith(base.trimEnd('/'))) return@forEach
+                val img = link.selectFirst("img") ?: link.parent()?.selectFirst("img") ?: return@forEach
+                val title = link.attr("title").trim()
+                    .ifEmpty { link.selectFirst("h2, h3, h4, span.title, div.post-title")?.text()?.trim().orEmpty() }
+                    .ifEmpty { img.attr("alt").trim() }
+                    .ifEmpty { link.text().trim() }
+                if (title.length < 2 || title.length > 140) return@forEach
+                val posterUrl = fixAbsolute(
+                    base,
+                    img.attr("data-src").takeIf { it.isNotBlank() }
+                        ?: img.attr("data-lazy-src").takeIf { it.isNotBlank() }
+                        ?: img.attr("src")
+                )
+                if (home.none { it.url == href }) {
+                    home.add(newTvSeriesSearchResponse(title, href, TvType.TvSeries) { this.posterUrl = posterUrl })
+                }
+            }
+        }
+
+        if (home.isEmpty() && page == 1) {
+            Log.w(TAG, "Boş kategori: ${request.name} url=$url title=${document.title()} len=${document.html().length}")
+        }
 
         newHomePageResponse(request.name, home, hasNext = home.isNotEmpty())
     }
@@ -452,6 +479,10 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
             "LockUser" to "true",
             "isTrustedUser" to "true",
             "dbxu" to "1722403730363",
+        )
+        private val EXCLUDED_PATH_PARTS = listOf(
+            "/tur/", "/yil/", "/oyuncu/", "/ulke/", "/dizi-arsivi", "/page/",
+            "/iletisim", "/dmca", "/gizlilik", "/giris", "/kayit", "/wp-content/", "/wp-json/"
         )
 
         val SPEC = SourceSpec(
