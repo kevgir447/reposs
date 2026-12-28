@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
@@ -38,7 +39,7 @@ class BrowserResponse(val status: Int, val body: String)
 object BrowserFetcher {
     private const val TAG = "PersonalRepo"
     private const val BRIDGE = "PRBridge"
-    private const val ORIGIN_TIMEOUT_MS = 45_000L
+    private const val ORIGIN_TIMEOUT_MS = 25_000L
 
     @Volatile
     private var appContext: Context? = null
@@ -129,7 +130,7 @@ object BrowserFetcher {
                     val wv = webView ?: createWebView(context).also { webView = it }
                     pageWaiter = waiter
                     loadingOrigin = origin
-                    wv.loadUrl("$origin/robots.txt")
+                    wv.loadUrl("$origin/")
                 } catch (e: Throwable) {
                     waiter.completeExceptionally(IOException("WebView açılamadı: ${e.message}"))
                 }
@@ -137,6 +138,7 @@ object BrowserFetcher {
             try {
                 withTimeout(ORIGIN_TIMEOUT_MS) { waiter.await() }
             } catch (e: TimeoutCancellationException) {
+                if (pageWaiter === waiter) pageWaiter = null
                 throw IOException("Site tarayıcıda da açılamadı (Cloudflare doğrulaması geçilemedi)")
             }
             readyOrigin = origin
@@ -147,6 +149,9 @@ object BrowserFetcher {
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     private fun createWebView(context: Context): WebView {
         val wv = WebView(context)
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        runCatching { cm.setAcceptThirdPartyCookies(wv, true) }
         wv.settings.javaScriptEnabled = true
         wv.settings.domStorageEnabled = true
         wv.settings.blockNetworkImage = true
@@ -154,12 +159,17 @@ object BrowserFetcher {
         wv.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String?) {
                 if (url == null || runCatching { originOf(url) }.getOrNull() != loadingOrigin) return
-                // Cloudflare doğrulama sayfasıysa kendi kendine çözülüp sayfayı yeniden yükler; bekle.
+                // Cloudflare/güvenlik doğrulama sayfasıysa kendi kendine çözülüp yeniden yükler; bekle.
                 view.evaluateJavascript("document.title") { title ->
                     val t = title ?: ""
                     val isChallenge = t.contains("Just a moment", true) ||
-                        t.contains("Bir dakika", true) || t.contains("Attention Required", true)
-                    if (!isChallenge) pageWaiter?.complete(Unit)
+                        t.contains("Bir dakika", true) ||
+                        t.contains("Attention Required", true) ||
+                        t.contains("Güvenlik taraması", true)
+                    if (!isChallenge) {
+                        runCatching { cm.flush() }
+                        pageWaiter?.complete(Unit)
+                    }
                 }
             }
 
