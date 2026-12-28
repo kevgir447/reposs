@@ -19,7 +19,7 @@ import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.newTvSeriesLoadResponse
 import com.lagradost.cloudstream3.newTvSeriesSearchResponse
-import com.lagradost.cloudstream3.toRatingInt
+import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.getQualityFromName
@@ -213,7 +213,7 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         val description = document.selectFirst("div.tv-story p")?.text()?.trim()
         val year = document.selectFirst("a[href*='/yil/']")?.text()?.trim()?.toIntOrNull()
         val tags = document.select("a[href*='/tur/']").map { it.text().trim() }.filter { it.isNotEmpty() }
-        val rating = document.selectFirst("span.label-imdb b")?.text()?.trim()?.toRatingInt()
+        val score = Score.from10(document.selectFirst("span.label-imdb b")?.text()?.trim())
         val actors = document.select("a[href*='/oyuncu/']").mapNotNull {
             val actorName = it.text().trim()
             if (actorName.isEmpty()) null else Actor(actorName)
@@ -262,7 +262,7 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
             this.plot = description
             this.year = year
             this.tags = tags
-            this.rating = rating
+            this.score = score
             addActors(actors)
             addTrailer(trailer)
         }

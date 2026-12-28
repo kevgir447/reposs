@@ -25,7 +25,7 @@ import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.newTvSeriesLoadResponse
 import com.lagradost.cloudstream3.newTvSeriesSearchResponse
-import com.lagradost.cloudstream3.toRatingInt
+import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.INFER_TYPE
 import com.lagradost.cloudstream3.utils.Qualities
@@ -212,7 +212,7 @@ class HDFilmCehennemiProvider : DynamicMainAPI(SPEC) {
         val year = document.selectFirst("div.post-info-year-country a")?.text()?.trim()?.toIntOrNull()
         val isSeries = document.select("div.seasons").isNotEmpty() || document.select("div.seasons-tab-content a").isNotEmpty()
         val description = document.selectFirst("article.post-info-content > p")?.text()?.trim()
-        val rating = document.selectFirst("div.post-info-imdb-rating span")?.text()?.substringBefore("(")?.trim()?.toRatingInt()
+        val score = Score.from10(document.selectFirst("div.post-info-imdb-rating span")?.text()?.substringBefore("(")?.trim())
         val actors = document.select("div.post-info-cast a").mapNotNull { el ->
             val actorName = el.selectFirst("strong")?.text()?.trim() ?: return@mapNotNull null
             val actorImg = fixAbsolute(base, el.selectFirst("img")?.attr("data-src"))
@@ -256,7 +256,7 @@ class HDFilmCehennemiProvider : DynamicMainAPI(SPEC) {
                 this.year = year
                 this.plot = description
                 this.tags = tags
-                this.rating = rating
+                this.score = score
                 this.recommendations = recommendations
                 addActors(actors)
                 addTrailer(trailer)
@@ -267,7 +267,7 @@ class HDFilmCehennemiProvider : DynamicMainAPI(SPEC) {
                 this.year = year
                 this.plot = description
                 this.tags = tags
-                this.rating = rating
+                this.score = score
                 this.recommendations = recommendations
                 addActors(actors)
                 addTrailer(trailer)
