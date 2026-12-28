@@ -1,32 +1,32 @@
 {
-  "generatedAt": "2026-12-28T09:41:45Z",
+  "generatedAt": "2026-12-28T23:35:54Z",
   "sources": {
     "dizipal": {
       "url": "https://dizipal1613.com",
-      "checkedAt": "2026-12-28T09:41:45Z",
+      "checkedAt": "2026-12-28T23:35:54Z",
       "httpStatus": 403,
-      "state": "cf_challenge",
-      "error": "Cloudflare doğrulaması (HTTP 403)",
+      "state": "http_error",
+      "error": "HTTP 403 Forbidden",
       "ok": false,
-      "responseMs": 547
+      "responseMs": 76
     },
     "hdfilmcehennemi": {
       "url": "https://www.hdfilmcehennemi.is",
-      "checkedAt": "2026-12-28T09:41:46Z",
+      "checkedAt": "2026-12-28T23:35:54Z",
       "httpStatus": 403,
-      "state": "cf_challenge",
-      "error": "Cloudflare doğrulaması (HTTP 403)",
+      "state": "http_error",
+      "error": "HTTP 403 Forbidden",
       "ok": false,
-      "responseMs": 233
+      "responseMs": 54
     },
     "dizibox": {
       "url": "https://www.dizibox.live",
-      "checkedAt": "2026-12-28T09:41:46Z",
+      "checkedAt": "2026-12-28T23:35:54Z",
       "httpStatus": 403,
-      "state": "cf_challenge",
-      "error": "Cloudflare doğrulaması (HTTP 403)",
+      "state": "http_error",
+      "error": "HTTP 403 Forbidden",
       "ok": false,
-      "responseMs": 234
+      "responseMs": 123
     }
   }
 }
