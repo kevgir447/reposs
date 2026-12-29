@@ -68,10 +68,17 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
     private fun looksLikeChallenge(code: Int, cfMitigated: String?, body: String): Boolean {
         if (cfMitigated.equals("challenge", ignoreCase = true)) return true
         if (body.contains("Güvenlik taramasından geçiriliyorsunuz", ignoreCase = true)) return true
+        // Cloudflare ara sayfası bazı durumlarda 200 ile döner; başlık metni güvenilir işarettir.
+        val head = body.take(60_000)
+        val title = Regex("""<title[^>]*>(.*?)</title>""", RegexOption.IGNORE_CASE)
+            .find(head)?.groupValues?.get(1).orEmpty()
+        if (title.contains("just a moment", ignoreCase = true) ||
+            title.contains("bir dakika", ignoreCase = true)
+        ) return true
         if (code != 403 && code != 503) return false
-        return body.contains("Just a moment", ignoreCase = true) ||
-            body.contains("challenges.cloudflare.com", ignoreCase = true) ||
-            body.contains("cf-chl-", ignoreCase = true)
+        return head.contains("Just a moment", ignoreCase = true) ||
+            head.contains("challenges.cloudflare.com", ignoreCase = true) ||
+            head.contains("cf-chl-", ignoreCase = true)
     }
 
     private suspend fun fetchText(
@@ -79,9 +86,10 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         base: String,
         referer: String = base,
         extraHeaders: Map<String, String> = emptyMap(),
+        forceBrowser: Boolean = false,
     ): String {
         val host = URI(url).host ?: ""
-        if (!isBrowserHost(host)) {
+        if (!forceBrowser && !isBrowserHost(host)) {
             val headers = getHeaders(referer) + extraHeaders
             val res = app.get(
                 url,
@@ -130,25 +138,90 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         }
     }
 
+    private fun isFlagImage(img: Element): Boolean {
+        val cls = img.className().lowercase()
+        val src = img.attr("src").lowercase()
+        val dataSrc = img.attr("data-src").lowercase()
+        return cls.contains("language-flag") ||
+            src.contains("altyazi.png") ||
+            dataSrc.contains("altyazi.png") ||
+            img.attr("alt").equals("Dil Seçeneği", ignoreCase = true)
+    }
+
+    private fun usableImageUrl(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.startsWith("data:", ignoreCase = true)) return null
+        return trimmed
+    }
+
+    /** Küçük afiş boyutlarını CloudStream kartlarına uygun 200x290 boyutuna yükseltir. */
+    private fun upgradedPosterUrl(url: String): String =
+        Regex("""-(?:50x50|220x140|300x81|150x150|100x100)\.(jpe?g|png|webp)$""", RegexOption.IGNORE_CASE)
+            .replace(url) { "-200x290.${it.groupValues[1]}" }
+
+    private fun backgroundImageUrl(base: String, root: Element): String? {
+        val el = root.selectFirst(".box-image[style]")
+            ?: root.selectFirst("[style*=background-image]")
+            ?: return null
+        val raw = Regex("""url\(["']?([^"')]+)["']?\)""").find(el.attr("style"))?.groupValues?.get(1)
+        return fixAbsolute(base, usableImageUrl(raw))?.let { upgradedPosterUrl(it) }
+    }
+
+    private fun posterUrlFromElement(base: String, root: Element): String? {
+        val imgs = root.select("img").filter { !isFlagImage(it) }
+        val preferred = imgs.firstOrNull {
+            val cls = it.className()
+            cls.contains("main-cover") || cls.contains("wp-post-image") ||
+                cls.contains("afis") || cls.contains("square-thumbnail") || cls.contains("small-thumbnail")
+        } ?: imgs.firstOrNull()
+
+        val candidates = listOfNotNull(
+            usableImageUrl(preferred?.attr("data-src")),
+            usableImageUrl(preferred?.attr("data-lazy-src")),
+            usableImageUrl(preferred?.attr("srcset")?.substringBefore(",")?.trim()?.substringBefore(" ")),
+            usableImageUrl(preferred?.attr("src")),
+        )
+        val raw = candidates.firstOrNull()
+            ?: imgs.asSequence().mapNotNull { usableImageUrl(it.attr("data-src")) }.firstOrNull()
+            ?: imgs.asSequence().mapNotNull { usableImageUrl(it.attr("data-lazy-src")) }.firstOrNull()
+            ?: imgs.asSequence().mapNotNull { usableImageUrl(it.attr("src")) }.firstOrNull()
+            ?: return backgroundImageUrl(base, root)
+        return fixAbsolute(base, raw)?.let { upgradedPosterUrl(it) } ?: backgroundImageUrl(base, root)
+    }
+
+    /**
+     * Afiş istekleri Cloudflare'e takılmasın diye sayfa bağlamındaki Referer, WebView User-Agent
+     * ve (varsa) cf_clearance dahil çerezler Coil'a başlık olarak verilir.
+     */
+    private fun imageHeaders(base: String): Map<String, String> {
+        val headers = mutableMapOf(
+            "Referer" to "${base.trimEnd('/')}/",
+            "User-Agent" to (WebViewResolver.webViewUserAgent ?: FALLBACK_USER_AGENT),
+        )
+        val cookie = runCatching { android.webkit.CookieManager.getInstance().getCookie(base) }.getOrNull()
+        if (!cookie.isNullOrBlank()) headers["Cookie"] = cookie
+        return headers
+    }
+
     override val mainPage = mainPageOf(
         "/"                                                    to "Son Eklenen Bölümler",
-        "/dizi-arsivi/page/SAYFA/?ulke[]=turkiye&yil=&imdb"    to "Yerli",
-        "/dizi-arsivi/page/SAYFA/?tur[0]=aile&yil&imdb"        to "Aile",
-        "/dizi-arsivi/page/SAYFA/?tur[0]=aksiyon&yil&imdb"     to "Aksiyon",
-        "/dizi-arsivi/page/SAYFA/?tur[0]=animasyon&yil&imdb"   to "Animasyon",
-        "/dizi-arsivi/page/SAYFA/?tur[0]=belgesel&yil&imdb"    to "Belgesel",
-        "/dizi-arsivi/page/SAYFA/?tur[0]=bilimkurgu&yil&imdb"  to "Bilimkurgu",
-        "/dizi-arsivi/page/SAYFA/?tur[0]=dram&yil&imdb"        to "Dram",
-        "/dizi-arsivi/page/SAYFA/?tur[0]=fantastik&yil&imdb"   to "Fantastik",
-        "/dizi-arsivi/page/SAYFA/?tur[0]=gerilim&yil&imdb"     to "Gerilim",
-        "/dizi-arsivi/page/SAYFA/?tur[0]=gizem&yil&imdb"       to "Gizem",
-        "/dizi-arsivi/page/SAYFA/?tur[0]=komedi&yil&imdb"      to "Komedi",
-        "/dizi-arsivi/page/SAYFA/?tur[0]=korku&yil&imdb"       to "Korku",
-        "/dizi-arsivi/page/SAYFA/?tur[0]=macera&yil&imdb"      to "Macera",
-        "/dizi-arsivi/page/SAYFA/?tur[0]=romantik&yil&imdb"    to "Romantik",
-        "/dizi-arsivi/page/SAYFA/?tur[0]=savas&yil&imdb"       to "Savaş",
-        "/dizi-arsivi/page/SAYFA/?tur[0]=suc&yil&imdb"         to "Suç",
-        "/dizi-arsivi/page/SAYFA/?tur[0]=tarih&yil&imdb"       to "Tarih",
+        "/dizi-arsivi/page/SAYFA/?ulke%5B0%5D=turkiye&yil&imdb"    to "Yerli",
+        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=aile&yil&imdb"        to "Aile",
+        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=aksiyon&yil&imdb"     to "Aksiyon",
+        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=animasyon&yil&imdb"   to "Animasyon",
+        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=belgesel&yil&imdb"    to "Belgesel",
+        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=bilimkurgu&yil&imdb"  to "Bilimkurgu",
+        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=dram&yil&imdb"        to "Dram",
+        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=fantastik&yil&imdb"   to "Fantastik",
+        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=gerilim&yil&imdb"     to "Gerilim",
+        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=gizem&yil&imdb"       to "Gizem",
+        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=komedi&yil&imdb"      to "Komedi",
+        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=korku&yil&imdb"       to "Korku",
+        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=macera&yil&imdb"      to "Macera",
+        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=romantik&yil&imdb"    to "Romantik",
+        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=savas&yil&imdb"       to "Savaş",
+        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=suc&yil&imdb"         to "Suç",
+        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=tarih&yil&imdb"       to "Tarih",
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse = withSource { base ->
@@ -158,43 +231,21 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         } else {
             resolveTargetUrl(base, rawPath)
         }
-        val document = Jsoup.parse(fetchText(url, base), url)
+        var document = Jsoup.parse(fetchText(url, base), url)
+        var home = collectResults(document, base, request.data == "/")
 
-        val home = mutableListOf<SearchResponse>()
-        document.select("article.detailed-article").forEach { el ->
-            el.toMainPageResult(base)?.let { res ->
-                if (home.none { it.url == res.url }) home.add(res)
-            }
-        }
         if (home.isEmpty()) {
-            document.select("article.grid-box").forEach { el ->
-                el.toGridResult(base)?.let { res ->
-                    if (home.none { it.url == res.url }) home.add(res)
+            // Doğrudan istek yumuşak engel (örn. 200 ile Cloudflare ara sayfası) döndürdüyse
+            // aynı sayfayı bir kez de tarayıcı içinden isteyip yeniden ayrıştır.
+            runCatching {
+                val browserText = fetchText(url, base, forceBrowser = true)
+                val browserDoc = Jsoup.parse(browserText, url)
+                val browserResults = collectResults(browserDoc, base, request.data == "/")
+                if (browserResults.isNotEmpty()) {
+                    document = browserDoc
+                    home = browserResults
                 }
-            }
-        }
-        // Fallback: DiziBox tema sınıfı değiştiyse görselli dizi/bölüm kartlarını yakala.
-        if (home.isEmpty()) {
-            document.select("article a[href], div.poster a[href], div.item a[href], a.poster[href]").forEach { link ->
-                val href = fixAbsolute(base, link.attr("href")) ?: return@forEach
-                if (EXCLUDED_PATH_PARTS.any { href.contains(it, ignoreCase = true) }) return@forEach
-                if (!href.startsWith(base.trimEnd('/'))) return@forEach
-                val img = link.selectFirst("img") ?: link.parent()?.selectFirst("img") ?: return@forEach
-                val title = link.attr("title").trim()
-                    .ifEmpty { link.selectFirst("h2, h3, h4, span.title, div.post-title")?.text()?.trim().orEmpty() }
-                    .ifEmpty { img.attr("alt").trim() }
-                    .ifEmpty { link.text().trim() }
-                if (title.length < 2 || title.length > 140) return@forEach
-                val posterUrl = fixAbsolute(
-                    base,
-                    img.attr("data-src").takeIf { it.isNotBlank() }
-                        ?: img.attr("data-lazy-src").takeIf { it.isNotBlank() }
-                        ?: img.attr("src")
-                )
-                if (home.none { it.url == href }) {
-                    home.add(newTvSeriesSearchResponse(title, href, TvType.TvSeries) { this.posterUrl = posterUrl })
-                }
-            }
+            }.onFailure { Log.w(TAG, "Tarayıcı tekrar denemesi başarısız (${request.name}): ${it.message}") }
         }
 
         if (home.isEmpty() && page == 1) {
@@ -204,33 +255,122 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         newHomePageResponse(request.name, home, hasNext = home.isNotEmpty())
     }
 
-    private fun Element.toMainPageResult(base: String): SearchResponse? {
+    private fun collectResults(
+        document: org.jsoup.nodes.Document,
+        base: String,
+        isHome: Boolean,
+    ): MutableList<SearchResponse> {
+        val headers = imageHeaders(base)
+        val home = mutableListOf<SearchResponse>()
+        fun add(res: SearchResponse?) {
+            if (res != null && home.none { it.url == res.url }) home.add(res)
+        }
+
+        if (isHome) {
+            document.select(
+                "article.article-series-poster, article.article-episode-card, " +
+                    "article.article-series-small-grid, article.article-episode-small-grid"
+            ).forEach { add(it.toHomeCardResult(base, headers)) }
+        }
+
+        document.select("article.detailed-article").forEach { add(it.toMainPageResult(base, headers)) }
+
+        if (home.isEmpty()) {
+            document.select("article.grid-box").forEach { add(it.toGridResult(base, headers)) }
+        }
+
+        // Fallback: DiziBox tema sınıfı değiştiyse görselli dizi/bölüm kartlarını yakala.
+        if (home.isEmpty()) {
+            document.select("article a[href], div.poster a[href], div.item a[href], a.poster[href]").forEach { link ->
+                val href = fixAbsolute(base, link.attr("href")) ?: return@forEach
+                if (EXCLUDED_PATH_PARTS.any { href.contains(it, ignoreCase = true) }) return@forEach
+                if (!href.startsWith(base.trimEnd('/'))) return@forEach
+                val root = link.parent() ?: link
+                val img = link.selectFirst("img") ?: root.selectFirst("img") ?: return@forEach
+                val title = link.attr("title").trim()
+                    .ifEmpty { link.selectFirst("h2, h3, h4, span.title, div.post-title")?.text()?.trim().orEmpty() }
+                    .ifEmpty { img.attr("alt").trim() }
+                    .ifEmpty { link.text().trim() }
+                if (title.length < 2 || title.length > 140) return@forEach
+                val posterUrl = posterUrlFromElement(base, root)
+                add(newTvSeriesSearchResponse(cleanCardTitle(title), href, TvType.TvSeries) {
+                    this.posterUrl = posterUrl
+                    this.posterHeaders = headers
+                })
+            }
+        }
+        return home
+    }
+
+    private fun cleanCardTitle(raw: String): String {
+        val noSeason = raw.replace(
+            Regex("""\s*\d+\.\s*Sezon.*$""", setOf(RegexOption.IGNORE_CASE)),
+            ""
+        ).trim()
+        val noIzle = Regex("""\s+izle\s*$""", RegexOption.IGNORE_CASE).replace(noSeason, "").trim()
+        return noIzle.ifEmpty { noSeason }.ifEmpty { raw.trim() }
+    }
+
+    private fun Element.toHomeCardResult(base: String, headers: Map<String, String>): SearchResponse? {
+        val link = this.selectFirst("a[href]") ?: return null
+        val href = fixAbsolute(base, link.attr("href")) ?: return null
+        if (EXCLUDED_PATH_PARTS.any { href.contains(it, ignoreCase = true) }) return null
+
+        val episodeCard = hasClass("article-episode-card") || hasClass("article-episode-small-grid")
+        var title = this.selectFirst(".poster-title")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: this.selectFirst("a.episode-card-title")?.attr("title")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: this.selectFirst("img")?.attr("alt")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: this.selectFirst(".tv-title strong.archive")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: this.selectFirst(".tv-title")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: this.selectFirst("a[title]")?.attr("title")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: link.text().trim().takeIf { it.isNotEmpty() }
+            ?: return null
+        if (episodeCard) title = cleanCardTitle(title) else title = cleanCardTitle(title)
+        if (title.length < 2 || title.length > 140) return null
+
+        val posterUrl = posterUrlFromElement(base, this)
+        return newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
+            this.posterUrl = posterUrl
+            this.posterHeaders = headers
+        }
+    }
+
+    private fun Element.toMainPageResult(base: String, headers: Map<String, String>): SearchResponse? {
         val link = this.selectFirst("h3 a") ?: return null
         val title = link.text().trim().takeIf { it.isNotEmpty() } ?: return null
         val href = fixAbsolute(base, link.attr("href")) ?: return null
-        val img = this.selectFirst("img")
-        val posterUrl = fixAbsolute(base, img?.attr("src")?.takeIf { it.isNotBlank() } ?: img?.attr("data-src"))
+        val posterUrl = posterUrlFromElement(base, this)
 
-        return newTvSeriesSearchResponse(title, href, TvType.TvSeries) { this.posterUrl = posterUrl }
+        return newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
+            this.posterUrl = posterUrl
+            this.posterHeaders = headers
+        }
     }
 
-    private fun Element.toGridResult(base: String): SearchResponse? {
+    private fun Element.toGridResult(base: String, headers: Map<String, String>): SearchResponse? {
         val link = this.selectFirst("div.post-title a") ?: this.selectFirst("a") ?: return null
         val title = link.text().trim().takeIf { it.isNotEmpty() } ?: return null
         val href = fixAbsolute(base, link.attr("href")) ?: return null
-        val img = this.selectFirst("img")
-        val posterUrl = fixAbsolute(base, img?.attr("src")?.takeIf { it.isNotBlank() } ?: img?.attr("data-src"))
+        val posterUrl = posterUrlFromElement(base, this)
 
-        return newTvSeriesSearchResponse(title, href, TvType.TvSeries) { this.posterUrl = posterUrl }
+        return newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
+            this.posterUrl = posterUrl
+            this.posterHeaders = headers
+        }
     }
 
     override suspend fun search(query: String): List<SearchResponse> = withSource { base ->
         val encoded = URLEncoder.encode(query, "UTF-8")
         val url = "${base.trimEnd('/')}/?s=$encoded"
         val document = Jsoup.parse(fetchText(url, base), url)
+        val headers = imageHeaders(base)
 
-        document.select("article.detailed-article").mapNotNull { it.toMainPageResult(base) }
-            .ifEmpty { document.select("article.grid-box").mapNotNull { it.toGridResult(base) } }
+        document.select("article.detailed-article").mapNotNull { it.toMainPageResult(base, headers) }
+            .ifEmpty { document.select("article.grid-box").mapNotNull { it.toGridResult(base, headers) } }
+            .ifEmpty {
+                document.select("article.article-series-poster, article.article-episode-card, article.article-series-small-grid, article.article-episode-small-grid")
+                    .mapNotNull { it.toHomeCardResult(base, headers) }
+            }
     }
 
     override suspend fun quickSearch(query: String): List<SearchResponse> = search(query)
@@ -242,7 +382,11 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         val title = document.selectFirst("div.tv-overview h1 a")?.text()?.trim()
             ?: document.selectFirst("h1")?.text()?.trim()
             ?: return@withSource null
-        val poster = fixAbsolute(base, document.selectFirst("div.tv-overview figure img")?.attr("src"))
+        val posterImg = document.selectFirst("div.tv-overview figure img")
+        val poster = fixAbsolute(
+            base,
+            usableImageUrl(posterImg?.attr("data-src")) ?: usableImageUrl(posterImg?.attr("src"))
+        )?.let { upgradedPosterUrl(it) }
         val description = document.selectFirst("div.tv-story p")?.text()?.trim()
         val year = document.selectFirst("a[href*='/yil/']")?.text()?.trim()?.toIntOrNull()
         val tags = document.select("a[href*='/tur/']").map { it.text().trim() }.filter { it.isNotEmpty() }
@@ -292,6 +436,7 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
 
         newTvSeriesLoadResponse(title, targetUrl, TvType.TvSeries, episodeList) {
             this.posterUrl = poster
+            this.posterHeaders = imageHeaders(base)
             this.plot = description
             this.year = year
             this.tags = tags

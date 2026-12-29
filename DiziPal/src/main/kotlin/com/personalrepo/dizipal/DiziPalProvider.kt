@@ -247,8 +247,9 @@ class DiziPalProvider : DynamicMainAPI(SPEC) {
             ?: return null
 
         val imgEl = this.selectFirst("img")
-        val posterUrl = imgEl?.absUrl("src")?.takeIf { it.isNotBlank() }
-            ?: imgEl?.absUrl("data-src")?.takeIf { it.isNotBlank() }
+        val posterUrl = imgEl?.absUrl("data-src")?.takeIf { it.isNotBlank() && !it.startsWith("data:") }
+            ?: imgEl?.absUrl("data-lazy-src")?.takeIf { it.isNotBlank() && !it.startsWith("data:") }
+            ?: imgEl?.absUrl("src")?.takeIf { it.isNotBlank() && !it.startsWith("data:") }
 
         return when {
             href.contains("/series/") -> {

@@ -184,8 +184,11 @@ class HDFilmCehennemiProvider : DynamicMainAPI(SPEC) {
             val title = doc.selectFirst("h4.title")?.text()?.trim() ?: return@mapNotNull null
             val href = fixAbsolute(base, doc.selectFirst("a")?.attr("href")) ?: return@mapNotNull null
             val img = doc.selectFirst("img")
-            val posterUrl = fixAbsolute(base, img?.attr("src")?.takeIf { it.isNotBlank() } ?: img?.attr("data-src"))
-                ?.replace("/thumb/", "/list/")
+            val posterUrl = fixAbsolute(
+                base,
+                img?.attr("data-src")?.takeIf { it.isNotBlank() && !it.startsWith("data:") }
+                    ?: img?.attr("src")?.takeIf { it.isNotBlank() && !it.startsWith("data:") }
+            )?.replace("/thumb/", "/list/")
             val isSeries = href.contains("/dizi/")
 
             if (isSeries) {
