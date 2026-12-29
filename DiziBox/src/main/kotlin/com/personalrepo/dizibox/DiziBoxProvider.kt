@@ -20,6 +20,7 @@ import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.newTvSeriesLoadResponse
 import com.lagradost.cloudstream3.newTvSeriesSearchResponse
 import com.lagradost.cloudstream3.Score
+import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.getQualityFromName
@@ -223,9 +224,13 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=savas&yil&imdb"       to "Savaş",
         "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=suc&yil&imdb"         to "Suç",
         "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=tarih&yil&imdb"       to "Tarih",
+        "/__tanilama"                                            to "Tanılama (geçici)",
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse = withSource { base ->
+        if (request.data == "/__tanilama" && page == 1) {
+            return@withSource runDiagnostics(base, request.name)
+        }
         val rawPath = request.data.replace("SAYFA", "$page")
         val url = if (request.data == "/" && page > 1) {
             "${base.trimEnd('/')}/page/$page/"
@@ -254,6 +259,71 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         }
 
         newHomePageResponse(request.name, home, hasNext = home.isNotEmpty())
+    }
+
+    /** Geçici tanılama: sonuçlar ana sayfadaki "Tanılama" satırında kart başlığı olarak görünür. */
+    private suspend fun runDiagnostics(base: String, rowName: String): HomePageResponse {
+        val items = mutableListOf<SearchResponse>()
+        var seq = 0
+        fun add(text: String) {
+            seq++
+            items.add(
+                newTvSeriesSearchResponse("T$seq ${text.take(140)}", "$base/__tanilama-$seq", TvType.TvSeries) {
+                    this.posterUrl = null
+                }
+            )
+        }
+
+        fun counts(html: String, url: String): String {
+            val doc = Jsoup.parse(html, url)
+            return "len=${html.length} title=${doc.title().take(28)}" +
+                " poster=${doc.select("article.article-series-poster").size}" +
+                " epCard=${doc.select("article.article-episode-card").size}" +
+                " serSmall=${doc.select("article.article-series-small-grid").size}" +
+                " epSmall=${doc.select("article.article-episode-small-grid").size}" +
+                " detailed=${doc.select("article.detailed-article").size}" +
+                " gridBox=${doc.select("article.grid-box").size}" +
+                " dizilerLink=${doc.select("a[href*='/diziler/']").size}"
+        }
+
+        val homeUrl = "${base.trimEnd('/')}/"
+        runCatching { add("AnaSayfa(normal): " + counts(fetchText(homeUrl, base), homeUrl)) }
+            .onFailure { add("AnaSayfa(normal) HATA: ${it.message?.take(110)}") }
+
+        val archiveUrl = resolveTargetUrl(base, "/dizi-arsivi/page/1/?ulke%5B0%5D=turkiye&yil&imdb")
+        runCatching { add("ArsivYerli(normal): " + counts(fetchText(archiveUrl, base), archiveUrl)) }
+            .onFailure { add("ArsivYerli(normal) HATA: ${it.message?.take(110)}") }
+
+        runCatching { add("ArsivYerli(tarayici): " + counts(fetchText(archiveUrl, base, forceBrowser = true), archiveUrl)) }
+            .onFailure { add("ArsivYerli(tarayici) HATA: ${it.message?.take(110)}") }
+
+        val posterUrl = "${base.trimEnd('/')}/wp-content/uploads/afisler/amandaland-200x290.jpg"
+        runCatching {
+            val coilHeaders = mapOf("User-Agent" to USER_AGENT) + imageHeaders(base)
+            val res = app.get(posterUrl, headers = coilHeaders, timeout = 20L)
+            add(
+                "AfisCoil HTTP=${res.code} tip=${res.headers["Content-Type"]} uz=${res.headers["Content-Length"]}" +
+                    " cookieVar=${coilHeaders.containsKey("Cookie")}"
+            )
+        }.onFailure { add("AfisCoil HATA: ${it.message?.take(110)}") }
+
+        runCatching {
+            val r = BrowserFetcher.fetch(posterUrl)
+            add("AfisTarayici HTTP=${r.status} govdeUz=${r.body.length}")
+        }.onFailure { add("AfisTarayici HATA: ${it.message?.take(110)}") }
+
+        val detailUrl = resolveTargetUrl(base, "/diziler/fool-night/")
+        runCatching {
+            val doc = Jsoup.parse(fetchText(detailUrl, base), detailUrl)
+            add(
+                "Detay len=${doc.html().length} h1=${doc.selectFirst("h1")?.text()?.take(24)}" +
+                    " sezonLink=${doc.select("div#seasons-list a").size}" +
+                    " bolumLink=${doc.select("a[href*='-bolum-izle']").size}" +
+                    " videoArea=${doc.select("div#video-area iframe").size}"
+            )
+        }.onFailure { add("Detay HATA: ${it.message?.take(110)}") }
+
+        return newHomePageResponse(rowName, items, hasNext = false)
     }
 
     private fun collectResults(
