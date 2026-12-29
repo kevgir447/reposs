@@ -1,6 +1,8 @@
 package com.personalrepo.shared
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Handler
@@ -13,6 +15,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.view.ViewGroup
 import com.lagradost.cloudstream3.network.WebViewResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -30,6 +33,8 @@ import org.json.JSONTokener
 import java.io.IOException
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
+import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 
@@ -57,6 +62,14 @@ object BrowserFetcher {
     @Volatile
     private var appContext: Context? = null
 
+    @Volatile
+    private var activityRef: WeakReference<Activity>? = null
+
+    @Volatile
+    private var lastChallengeAtMs: Long = 0L
+
+    private const val VERIFY_AFTER_MS = 12_000L
+
     private val main = Handler(Looper.getMainLooper())
     private val originLock = Mutex()
     // A single WebView cannot safely navigate to another origin during an active fetch.
@@ -78,6 +91,7 @@ object BrowserFetcher {
 
     fun init(context: Context) {
         appContext = context.applicationContext
+        (context as? Activity)?.let { activityRef = WeakReference(it) }
     }
 
     // Büyük sayfa gövdeleri (arşiv ~840 KB) tek JS köprü çağrısıyla geçerken Binder sınırını
@@ -194,6 +208,7 @@ object BrowserFetcher {
                     loadingOrigin = origin
                     pageStarted = false
                     pageStartedAtMs = 0L
+                    lastChallengeAtMs = 0L
                     lastSeenUrl = ""
                     lastSeenTitle = ""
                     wv.loadUrl("$origin/")
@@ -204,6 +219,7 @@ object BrowserFetcher {
             try {
                 withTimeout(ORIGIN_TIMEOUT_MS) {
                     coroutineScope {
+                        val verifyShown = AtomicBoolean(false)
                         val poller = launch {
                             while (isActive && !waiter.isCompleted) {
                                 delay(POLL_INTERVAL_MS)
@@ -212,6 +228,31 @@ object BrowserFetcher {
                                     checkPageOnce()
                                 } catch (_: Exception) {
                                     // Polling hatası bekleme döngüsünü bozmamalı; sonraki turda tekrar denenir.
+                                }
+                                // Gizli WebView doğrulamada takıldıysa görünür pencereyle kullanıcıya tamamlat.
+                                val startedAt = pageStartedAtMs
+                                if (!verifyShown.get() && pageWaiter === waiter && pageStarted &&
+                                    startedAt > 0L && lastChallengeAtMs > 0L &&
+                                    System.currentTimeMillis() - startedAt > VERIFY_AFTER_MS &&
+                                    verifyShown.compareAndSet(false, true)
+                                ) {
+                                    val shown = showVerifyDialog(origin) { ok ->
+                                        if (ok) {
+                                            main.post {
+                                                val wv = webView
+                                                pageStarted = false
+                                                pageStartedAtMs = 0L
+                                                lastChallengeAtMs = 0L
+                                                verifyShown.set(false)
+                                                runCatching { wv?.loadUrl("$origin/") }
+                                            }
+                                        } else if (pageWaiter === waiter && !waiter.isCompleted) {
+                                            waiter.completeExceptionally(
+                                                IOException("Cloudflare doğrulaması tamamlanmadı. Eklenti ayarlarından 'Doğrula (WebView)' ile doğrulamayı yapıp yeniden deneyin.")
+                                            )
+                                        }
+                                    }
+                                    if (!shown) verifyShown.set(true)
                                 }
                             }
                         }
@@ -226,6 +267,7 @@ object BrowserFetcher {
                 if (pageWaiter === waiter) pageWaiter = null
                 throw IOException(
                     "Site tarayıcıda da açılamadı (Cloudflare doğrulaması geçilemedi). " +
+                        "Eklenti ayarlarından 'Doğrula (WebView)' ile doğrulamayı tamamlayıp yeniden deneyin. " +
                         "[origin=$origin, lastUrl=$lastSeenUrl, lastTitle=$lastSeenTitle]"
                 )
             } catch (e: CancellationException) {
@@ -276,6 +318,7 @@ object BrowserFetcher {
         if (state == null || waiter.isCompleted || pageWaiter !== waiter) return
         if (state.url.isNotBlank()) lastSeenUrl = state.url
         if (state.title.isNotBlank()) lastSeenTitle = state.title
+        if (state.challenge) lastChallengeAtMs = System.currentTimeMillis()
         val expected = loadingOrigin ?: return
         if (!pageStarted) return
         val startedAt = pageStartedAtMs
@@ -302,6 +345,60 @@ object BrowserFetcher {
             }
         } ?: return
         handleState(waiter, state)
+    }
+
+    /**
+     * Gizli WebView Cloudflare doğrulamasını geçemediğinde aynı kökeni görünür bir pencerede açar;
+     * kullanıcı doğrulamayı tamamlayınca cf_clearance çerezi gizli WebView ile paylaşılır.
+     * Pencere gösterilemezse false döner ve çağıran sessizce beklemeye devam eder.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun showVerifyDialog(origin: String, onDone: (Boolean) -> Unit): Boolean {
+        val act = activityRef?.get()
+        if (act == null || act.isFinishing || act.isDestroyed) return false
+        main.post {
+            try {
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                val wv = WebView(act)
+                runCatching { cm.setAcceptThirdPartyCookies(wv, true) }
+                wv.settings.javaScriptEnabled = true
+                wv.settings.domStorageEnabled = true
+                WebViewResolver.webViewUserAgent?.let { wv.settings.userAgentString = it }
+                wv.layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    (act.resources.displayMetrics.heightPixels * 0.7).toInt()
+                )
+                wv.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView, finishedUrl: String?) {
+                        runCatching { cm.flush() }
+                    }
+                }
+                wv.loadUrl("$origin/")
+                var answered = false
+                fun answer(ok: Boolean) {
+                    if (answered) return
+                    answered = true
+                    runCatching { wv.destroy() }
+                    onDone(ok)
+                }
+                AlertDialog.Builder(act)
+                    .setTitle("Cloudflare Doğrulaması")
+                    .setMessage("Site doğrulama bekliyor. Sayfada doğrulamayı tamamlayıp Tamamlandıya basın.")
+                    .setView(wv)
+                    .setPositiveButton("Tamamlandı") { _, _ ->
+                        runCatching { cm.flush() }
+                        answer(true)
+                    }
+                    .setNegativeButton("İptal") { _, _ -> answer(false) }
+                    .setOnCancelListener { answer(false) }
+                    .show()
+            } catch (e: Throwable) {
+                Log.w(TAG, "Doğrulama penceresi açılamadı: ${e.message}")
+                onDone(false)
+            }
+        }
+        return true
     }
 
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
