@@ -211,34 +211,45 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
 
     override val mainPage = mainPageOf(
         "/" to "Son Eklenen Bölümler",
-        "/dizi-arsivi/page/SAYFA/?ulke=T%C3%BCrkiye" to "Yerli",
-        "/dizi-arsivi/page/SAYFA/?tur=Aile" to "Aile",
-        "/dizi-arsivi/page/SAYFA/?tur=Aksiyon" to "Aksiyon",
-        "/dizi-arsivi/page/SAYFA/?tur=Animasyon" to "Animasyon",
-        "/dizi-arsivi/page/SAYFA/?tur=Belgesel" to "Belgesel",
-        "/dizi-arsivi/page/SAYFA/?tur=Bilim%20Kurgu" to "Bilimkurgu",
-        "/dizi-arsivi/page/SAYFA/?tur=Dram" to "Dram",
-        "/dizi-arsivi/page/SAYFA/?tur=Fantastik" to "Fantastik",
-        "/dizi-arsivi/page/SAYFA/?tur=Gerilim" to "Gerilim",
-        "/dizi-arsivi/page/SAYFA/?tur=Gizem" to "Gizem",
-        "/dizi-arsivi/page/SAYFA/?tur=Komedi" to "Komedi",
-        "/dizi-arsivi/page/SAYFA/?tur=Korku" to "Korku",
-        "/dizi-arsivi/page/SAYFA/?tur=Macera" to "Macera",
-        "/dizi-arsivi/page/SAYFA/?tur=Romantik" to "Romantik",
-        "/dizi-arsivi/page/SAYFA/?tur=Sava%C5%9F" to "Savaş",
-        "/dizi-arsivi/page/SAYFA/?tur=Su%C3%A7" to "Suç",
-        "/dizi-arsivi/page/SAYFA/?tur=Tarih" to "Tarih",
+        "/dizi-arsivi/page/SAYFA/?ulke%5B%5D=turkiye&yil&imdb" to "Yerli",
+        "/tur/aile/page/SAYFA/" to "Aile",
+        "/tur/aksiyon/page/SAYFA/" to "Aksiyon",
+        "/tur/animasyon/page/SAYFA/" to "Animasyon",
+        "/tur/belgesel/page/SAYFA/" to "Belgesel",
+        "/tur/bilimkurgu/page/SAYFA/" to "Bilimkurgu",
+        "/tur/dram/page/SAYFA/" to "Dram",
+        "/tur/fantastik/page/SAYFA/" to "Fantastik",
+        "/tur/gerilim/page/SAYFA/" to "Gerilim",
+        "/tur/gizem/page/SAYFA/" to "Gizem",
+        "/tur/komedi/page/SAYFA/" to "Komedi",
+        "/tur/korku/page/SAYFA/" to "Korku",
+        "/tur/macera/page/SAYFA/" to "Macera",
+        "/tur/romantik/page/SAYFA/" to "Romantik",
+        "/tur/savas/page/SAYFA/" to "Savaş",
+        "/tur/suc/page/SAYFA/" to "Suç",
+        "/tur/tarih/page/SAYFA/" to "Tarih",
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse = withSource { base ->
-        val rawPath = request.data.replace("SAYFA", "$page")
+        val rawPath = request.data.replace("SAYFA", "$page").let {
+            if (page == 1 && it.startsWith("/tur/")) it.replace("/page/1/", "/") else it
+        }
         val url = if (request.data == "/" && page > 1) {
             "${base.trimEnd('/')}/page/$page/"
         } else {
             resolveTargetUrl(base, rawPath)
         }
         var document = Jsoup.parse(fetchText(url, base), url)
-        var home = collectResults(document, base, request.data == "/")
+        val genre = Regex("""^/tur/([^/]+)/""").find(request.data)?.groupValues?.get(1)
+        val canonical = document.selectFirst("link[rel=canonical]")?.attr("href")
+        if (genre != null && !canonical.isNullOrBlank()) {
+            val canonicalPath = runCatching { URI(url).resolve(canonical).path }.getOrNull()
+            if (canonicalPath != null && canonicalPath.trimEnd('/') != "/tur/$genre" && !canonicalPath.startsWith("/tur/$genre/")) {
+                Log.w(TAG, "Kategori adresi farklı bir sayfaya yönlendi: $genre")
+                return@withSource newHomePageResponse(request.name, emptyList(), hasNext = false)
+            }
+        }
+        var home = collectResults(document, base, request.data == "/", genre)
 
         if (home.isEmpty()) {
             // Doğrudan istek yumuşak engel (örn. 200 ile Cloudflare ara sayfası) döndürdüyse
@@ -246,7 +257,7 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
             runCatching {
                 val browserText = fetchText(url, base, forceBrowser = true)
                 val browserDoc = Jsoup.parse(browserText, url)
-                val browserResults = collectResults(browserDoc, base, request.data == "/")
+                val browserResults = collectResults(browserDoc, base, request.data == "/", genre)
                 if (browserResults.isNotEmpty()) {
                     document = browserDoc
                     home = browserResults
@@ -266,31 +277,40 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         document: org.jsoup.nodes.Document,
         base: String,
         isHome: Boolean,
+        genre: String? = null,
     ): MutableList<SearchResponse> {
         val headers = imageHeaders(base)
         val home = mutableListOf<SearchResponse>()
         fun add(res: SearchResponse?) {
             if (res != null && home.none { it.url == res.url }) home.add(res)
         }
+        fun matchesGenre(card: Element): Boolean {
+            if (genre == null) return true
+            val tags = card.select("a[href*='/tur/']").mapNotNull { link ->
+                runCatching { URI(base).resolve(link.attr("href")).path }
+                    .getOrNull()?.substringAfter("/tur/", "")?.substringBefore("/")?.takeIf { it.isNotEmpty() }
+            }
+            return tags.isEmpty() || tags.any { it.equals(genre, ignoreCase = true) }
+        }
 
         if (isHome) {
             document.select(
                 "article.article-series-poster, article.article-episode-card, " +
                     "article.article-series-small-grid, article.article-episode-small-grid"
-            ).forEach { add(it.toHomeCardResult(base, headers)) }
+            ).filter(::matchesGenre).forEach { add(it.toHomeCardResult(base, headers)) }
         }
 
-        document.select("article.detailed-article").forEach { add(it.toMainPageResult(base, headers)) }
+        document.select("article.detailed-article").filter(::matchesGenre).forEach { add(it.toMainPageResult(base, headers)) }
 
         if (home.isEmpty()) {
             document.select(
                 "article.article-series-poster, article.article-episode-card, " +
                     "article.article-series-small-grid, article.article-episode-small-grid"
-            ).forEach { add(it.toHomeCardResult(base, headers)) }
+            ).filter(::matchesGenre).forEach { add(it.toHomeCardResult(base, headers)) }
         }
 
         if (home.isEmpty()) {
-            document.select("article.grid-box").forEach { add(it.toGridResult(base, headers)) }
+            document.select("article.grid-box").filter(::matchesGenre).forEach { add(it.toGridResult(base, headers)) }
         }
 
         // Fallback: DiziBox tema sınıfı değiştiyse görselli dizi/bölüm kartlarını yakala.
@@ -300,6 +320,7 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
                 if (EXCLUDED_PATH_PARTS.any { href.contains(it, ignoreCase = true) }) return@forEach
                 if (!href.startsWith(base.trimEnd('/'))) return@forEach
                 val root = link.parents().firstOrNull { it.tagName() == "article" } ?: link.parent() ?: link
+                if (!matchesGenre(root)) return@forEach
                 val img = link.selectFirst("img") ?: root.selectFirst("img") ?: return@forEach
                 val title = link.attr("title").trim()
                     .ifEmpty { link.selectFirst("h2, h3, h4, span.title, div.post-title")?.text()?.trim().orEmpty() }
@@ -471,16 +492,35 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
     ): Boolean {
         var iframe = fixAbsolute(base, rawIframe) ?: return false
 
+        if (iframe.contains("/player/haydi.php", ignoreCase = true)) {
+            val encoded = Regex("""[?&]v=([^&]+)""").find(iframe)?.groupValues?.get(1)
+            val decoded = encoded?.let {
+                runCatching {
+                    String(Base64.decode(URLDecoder.decode(it.replace("+", "%2B"), "UTF-8"), Base64.DEFAULT), Charsets.UTF_8).trim()
+                }.getOrNull()
+            }
+            if (decoded != null && (decoded.startsWith("https://") || decoded.startsWith("http://") || decoded.startsWith("//"))) {
+                val destination = if (decoded.startsWith("//")) "https:$decoded" else decoded
+                loadExtractor(destination, refererPage, subtitleCallback, callback)
+                return true
+            }
+        }
+
         return when {
             iframe.contains("/player/king/king.php") -> {
                 iframe = iframe.replace("king.php?v=", "king.php?wmode=opaque&v=")
                 val subDoc = Jsoup.parse(fetchText(iframe, base, referer = refererPage), iframe)
-                val subFrame = fixAbsolute(base, subDoc.selectFirst("div#Player iframe")?.attr("src")) ?: return false
+                val subFrame = subDoc.selectFirst("iframe[src]")?.attr("src")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { runCatching { URI(iframe).resolve(it).toString() }.getOrNull() } ?: return false
                 val iDoc = fetchText(subFrame, base, referer = "${base.trimEnd('/')}/")
-                val cryptData = Regex("""CryptoJS\.AES\.decrypt\("([^"]+)",""").find(iDoc)?.groupValues?.get(1) ?: return false
-                val cryptPass = Regex("""","([^"]+)"\);""").find(iDoc)?.groupValues?.get(1) ?: return false
+                val encrypted = Regex("""CryptoJS\.AES\.decrypt\(\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']\s*\)""")
+                    .find(iDoc) ?: return false
+                val cryptData = encrypted.groupValues[1]
+                val cryptPass = encrypted.groupValues[2]
                 val decrypted = CryptoJsAes.decrypt(cryptPass, cryptData) ?: return false
-                val vidUrl = Regex("""file\s*:\s*['"]([^'"]+)['"]""").find(decrypted)?.groupValues?.get(1) ?: return false
+                val vidUrl = Regex("""["']?file["']?\s*:\s*['"]([^'"]+)['"]""").find(decrypted)?.groupValues?.get(1)
+                    ?.replace("\\/", "/") ?: return false
 
                 callback.invoke(
                     newExtractorLink(
@@ -511,7 +551,9 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
                         subDoc = Jsoup.parse(decoded, base)
                     }
                 }
-                val subFrame = fixAbsolute(base, subDoc.selectFirst("div#Player iframe")?.attr("src")) ?: return false
+                val subFrame = subDoc.selectFirst("iframe[src]")?.attr("src")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { runCatching { URI(normalized).resolve(it).toString() }.getOrNull() } ?: return false
                 loadExtractor(subFrame, "${base.trimEnd('/')}/", subtitleCallback, callback)
                 true
             }
@@ -533,36 +575,29 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         val document = Jsoup.parse(fetchText(targetUrl, base), targetUrl)
         var emitted = 0
 
-        val mainIframe = document.selectFirst("div#video-area iframe")?.attr("src")
-            ?: document.selectFirst("#video-area iframe, .video-area iframe, iframe[src*='/player/'], iframe[src*='embed']")?.attr("src")
-        if (!mainIframe.isNullOrBlank()) {
-            runCatching {
-                iframeDecode(base, targetUrl, mainIframe, subtitleCallback) { link ->
-                    emitted++
-                    callback(link)
-                }
-            }.onFailure { Log.w(TAG, "Ana iframe hatası: ${it.message}") }
-        }
-
-        document.select("div.video-toolbar option[value]").forEach { opt ->
-            val altRaw = opt.attr("value").trim()
-            if (altRaw.isEmpty()) return@forEach
-            val altUrl = fixAbsolute(base, altRaw) ?: return@forEach
-            if (altUrl == targetUrl) return@forEach
-
+        val mirrors = DiziBoxHtml.mirrors(document, targetUrl, base)
+        for (mirror in mirrors) {
             try {
-                val subDoc = Jsoup.parse(fetchText(altUrl, base, referer = targetUrl), altUrl)
-                val altIframe = subDoc.selectFirst("div#video-area iframe")?.attr("src")
-                    ?: subDoc.selectFirst("#video-area iframe, .video-area iframe, iframe[src*='/player/'], iframe[src*='embed']")?.attr("src")
-                    ?: return@forEach
-                iframeDecode(base, altUrl, altIframe, subtitleCallback) { link ->
+                val doc = if (mirror == targetUrl) document
+                    else Jsoup.parse(fetchText(mirror, base, referer = targetUrl), mirror)
+                val frameElement: Element = doc.selectFirst(
+                    "#video-area iframe[src], #video-area iframe[data-src], " +
+                        ".video-area iframe[src], iframe[src*='/player/'], iframe[src*='embed']"
+                ) ?: continue
+                val iframe = frameElement.attr("src").ifBlank { frameElement.attr("data-src") }
+                if (iframe.isBlank()) continue
+                val resolved = runCatching { URI(mirror).resolve(iframe).toString() }.getOrNull() ?: continue
+                iframeDecode(base, mirror, resolved, subtitleCallback) { link ->
                     emitted++
                     callback(link)
                 }
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Alternatif kaynak hatası ($altUrl): ${e.message}")
+                Log.w(TAG, "Oynatıcı seçeneği açılamadı")
             }
         }
+        if (emitted == 0) Log.w(TAG, "Bölüm için oynatılabilir bağlantı bulunamadı")
 
         emitted > 0
     }

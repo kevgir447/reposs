@@ -9,6 +9,20 @@ class DiziBoxHtmlTest {
     private val page = "$base/dizi/example/"
 
     @Test
+    fun readsPlayerOptionsAndPreservesEncodedQueries() {
+        val url = "$base/show-1-sezon-1-bolum/"
+        val doc = Jsoup.parse("""
+            <select class="woca-linkpages-dd">
+              <option value="/show-1-sezon-1-bolum/" selected>DBX Pro</option>
+              <option value="/show-1-sezon-1-bolum/?v=a%2Bb">Alternatif</option>
+              <option value="javascript:void(0)">Geçersiz</option>
+              <option value="https://other.example/video">Dış bağlantı</option>
+            </select>
+        """.trimIndent(), url)
+        assertEquals(listOf(url, "$url?v=a%2Bb"), DiziBoxHtml.mirrors(doc, url, base))
+    }
+
+    @Test
     fun readsInlineEpisodesAndIgnoresUnrelatedLinks() {
         val doc = Jsoup.parse("""
             <div data-season="2">

@@ -26,8 +26,28 @@ internal object DiziBoxHtml {
             if (uri.scheme !in listOf("http", "https") || host == null || host != baseHost ||
                 uri.userInfo != null || uri.port != baseUri.port
             ) return@runCatching null
-            URI(baseUri.scheme, null, baseUri.host, baseUri.port, uri.path, uri.query, null).toString()
+            buildString {
+                append(baseUri.scheme).append("://").append(baseUri.rawAuthority)
+                append(uri.rawPath.orEmpty())
+                uri.rawQuery?.let { append('?').append(it) }
+            }
         }.getOrNull()
+    }
+
+    fun mirrors(doc: Document, pageUrl: String, base: String): List<String> {
+        val result = linkedSetOf(pageUrl)
+        for (option in doc.select("select.woca-linkpages-dd option[value], .video-toolbar option[value]")) {
+            localUrl(option.attr("value"), pageUrl, base)?.let(result::add)
+        }
+        val pagePath = runCatching { URI(pageUrl).path.trimEnd('/') }.getOrNull().orEmpty()
+        if (pagePath.isNotEmpty()) {
+            for (link in doc.select(".video-toolbar a[href]")) {
+                val url = localUrl(link.attr("href"), pageUrl, base) ?: continue
+                val path = runCatching { URI(url).path.trimEnd('/') }.getOrNull() ?: continue
+                if (path == pagePath || path.startsWith("$pagePath/")) result.add(url)
+            }
+        }
+        return result.toList()
     }
 
     fun episodes(doc: Document, pageUrl: String, base: String, defaultSeason: Int = 1): List<DiziBoxEpisode> {
