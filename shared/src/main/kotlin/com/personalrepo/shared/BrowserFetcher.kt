@@ -80,15 +80,37 @@ object BrowserFetcher {
         appContext = context.applicationContext
     }
 
+    // Büyük sayfa gövdeleri (arşiv ~840 KB) tek JS köprü çağrısıyla geçerken Binder sınırını
+    // aşıp sessizce düşüyor; gövde parçalar hâlinde gönderilip burada birleştiriliyor.
+    private val chunkStore = ConcurrentHashMap<String, ConcurrentHashMap<Int, String>>()
+    private val chunkMeta = ConcurrentHashMap<String, Pair<Int, Int>>() // id -> (toplam parça, durum)
+
     @Suppress("unused")
     private class Bridge {
         @JavascriptInterface
         fun done(id: String, status: Int, body: String) {
+            chunkStore.remove(id)
+            chunkMeta.remove(id)
             pending.remove(id)?.complete(BrowserResponse(status, body))
         }
 
         @JavascriptInterface
+        fun chunk(id: String, index: Int, total: Int, status: Int, body: String) {
+            chunkMeta[id] = total to status
+            val parts = chunkStore.getOrPut(id) { ConcurrentHashMap() }
+            parts[index] = body
+            if (parts.size >= total) {
+                val assembled = (0 until total).joinToString("") { parts[it].orEmpty() }
+                chunkStore.remove(id)
+                chunkMeta.remove(id)
+                pending.remove(id)?.complete(BrowserResponse(status, assembled))
+            }
+        }
+
+        @JavascriptInterface
         fun fail(id: String, message: String) {
+            chunkStore.remove(id)
+            chunkMeta.remove(id)
             pending.remove(id)?.completeExceptionally(IOException("tarayıcı isteği başarısız: $message"))
         }
     }
@@ -99,7 +121,7 @@ object BrowserFetcher {
         method: String = "GET",
         headers: Map<String, String> = emptyMap(),
         body: String? = null,
-        timeoutMs: Long = 30_000L,
+        timeoutMs: Long = 60_000L,
     ): BrowserResponse = requestLock.withLock {
         val origin = originOf(url)
         ensureOrigin(origin)
@@ -134,7 +156,10 @@ object BrowserFetcher {
         if (body != null) opts.put("body", body)
 
         val js = "(function(){fetch(" + JSONObject.quote(url) + "," + opts + ")" +
-            ".then(function(r){return r.text().then(function(t){" + BRIDGE + ".done('" + id + "',r.status,t);});})" +
+            ".then(function(r){return r.text().then(function(t){" +
+            "var CS=100000,total=Math.max(1,Math.ceil(t.length/CS));" +
+            "for(var i=0;i<total;i++){" + BRIDGE + ".chunk('" + id + "',i,total,r.status,t.slice(i*CS,(i+1)*CS));}" +
+            "});})" +
             ".catch(function(e){" + BRIDGE + ".fail('" + id + "',String(e));});})();"
 
         main.post {
@@ -150,6 +175,8 @@ object BrowserFetcher {
             return withTimeout(timeoutMs) { result.await() }
         } catch (e: TimeoutCancellationException) {
             pending.remove(id)
+            chunkStore.remove(id)
+            chunkMeta.remove(id)
             throw IOException("tarayıcı isteği zaman aşımına uğradı: $url")
         }
     }
