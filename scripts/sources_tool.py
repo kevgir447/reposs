@@ -101,9 +101,23 @@ def cmd_validate(args):
     return 1 if bad else 0
 
 
+class ValidatedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Yönlendirmelerde de kaynak adresi kurallarını uygular."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        problem = check_url(newurl)
+        if problem:
+            raise urllib.error.URLError("Güvensiz yönlendirme: " + problem)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def probe(url):
     started = time.monotonic()
     result = {"url": url, "checkedAt": now_iso()}
+    problem = check_url(url)
+    if problem:
+        return {"url": url, "checkedAt": now_iso(), "httpStatus": None,
+                "state": "invalid_config", "error": problem, "ok": False, "responseMs": 0}
     request = urllib.request.Request(
         url,
         headers={
@@ -113,7 +127,9 @@ def probe(url):
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as resp:
+        opener = urllib.request.build_opener(ValidatedRedirectHandler())
+        # Başlangıç adresi ve tüm yönlendirmeler check_url ile doğrulanır.
+        with opener.open(request, timeout=TIMEOUT_S) as resp:  # nosec B310
             resp.read(1024)
             status = resp.status
             if resp.geturl().rstrip("/") != url.rstrip("/"):

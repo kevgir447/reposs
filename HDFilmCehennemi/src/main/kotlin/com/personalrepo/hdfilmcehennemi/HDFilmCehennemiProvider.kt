@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import com.lagradost.cloudstream3.ErrorLoadingException
 import com.lagradost.cloudstream3.Actor
 import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.LoadResponse
@@ -95,8 +96,11 @@ class HDFilmCehennemiProvider : DynamicMainAPI(SPEC) {
             markBrowserHost(host)
         }
         val r = BrowserFetcher.fetch(url, method = "GET", headers = extraHeaders)
-        if (looksLikeChallenge(r.status, null, r.body)) throw IOException(CF_FAILED_MESSAGE)
-        if (r.status !in 200..299) throw IOException("HDFilmCehennemi tarayıcı HTTP ${r.status}: $url")
+        if (looksLikeChallenge(r.status, null, r.body)) throw ErrorLoadingException(CF_FAILED_MESSAGE + " Eklenti ayarlarından WebView doğrulamasını deneyin.")
+        if (r.status == 403 || r.status == 503) {
+            throw ErrorLoadingException("HDFilmCehennemi: site erişimi engellendi (HTTP ${r.status}). Eklenti ayarlarından WebView doğrulamasını deneyin.")
+        }
+        if (r.status !in 200..299) throw ErrorLoadingException("HDFilmCehennemi: site HTTP ${r.status}")
         return r.body
     }
 

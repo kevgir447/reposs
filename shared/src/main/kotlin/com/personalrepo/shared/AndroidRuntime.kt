@@ -47,6 +47,8 @@ object SourcesRuntime {
 /** Eklenti ayarları: kaynak durumunu gösterir, "Yenile" ile önbelleği geçersiz kılıp yeniden çeker. */
 object SourcesDialog {
     fun show(context: Context, specs: List<SourceSpec>, force: Boolean = false, versionLabel: String? = null) {
+        // Ayarlar ekranının Activity bağlamı görünür doğrulama penceresi için kullanılır.
+        BrowserFetcher.init(context)
         val ui = Handler(Looper.getMainLooper())
         ui.post {
             Toast.makeText(

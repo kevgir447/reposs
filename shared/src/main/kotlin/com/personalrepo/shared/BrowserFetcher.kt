@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
@@ -91,7 +92,16 @@ object BrowserFetcher {
 
     fun init(context: Context) {
         appContext = context.applicationContext
-        (context as? Activity)?.let { activityRef = WeakReference(it) }
+        var current: Context? = context
+        while (current != null) {
+            if (current is Activity) {
+                activityRef = WeakReference(current)
+                break
+            }
+            val next = (current as? ContextWrapper)?.baseContext
+            if (next === current) break
+            current = next
+        }
     }
 
     // Büyük sayfa gövdeleri (arşiv ~840 KB) tek JS köprü çağrısıyla geçerken Binder sınırını

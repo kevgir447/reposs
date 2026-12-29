@@ -2,6 +2,7 @@ package com.personalrepo.dizibox
 
 import android.util.Base64
 import android.util.Log
+import com.lagradost.cloudstream3.ErrorLoadingException
 import com.lagradost.cloudstream3.Actor
 import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.HomePageResponse
@@ -114,8 +115,11 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
             cm.flush()
         }
         val r = BrowserFetcher.fetch(url, method = "GET", headers = extraHeaders)
-        if (looksLikeChallenge(r.status, null, r.body)) throw IOException(CF_FAILED_MESSAGE)
-        if (r.status !in 200..299) throw IOException("DiziBox tarayıcı HTTP ${r.status}: $url")
+        if (looksLikeChallenge(r.status, null, r.body)) throw ErrorLoadingException(CF_FAILED_MESSAGE + " Eklenti ayarlarından WebView doğrulamasını deneyin.")
+        if (r.status == 403 || r.status == 503) {
+            throw ErrorLoadingException("DiziBox: site erişimi engellendi (HTTP ${r.status}). Eklenti ayarlarından WebView doğrulamasını deneyin.")
+        }
+        if (r.status !in 200..299) throw ErrorLoadingException("DiziBox: site HTTP ${r.status}")
         return r.body
     }
 
@@ -206,31 +210,27 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
     }
 
     override val mainPage = mainPageOf(
-        "/"                                                    to "Son Eklenen Bölümler",
-        "/dizi-arsivi/page/SAYFA/?ulke%5B0%5D=turkiye&yil&imdb"    to "Yerli",
-        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=aile&yil&imdb"        to "Aile",
-        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=aksiyon&yil&imdb"     to "Aksiyon",
-        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=animasyon&yil&imdb"   to "Animasyon",
-        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=belgesel&yil&imdb"    to "Belgesel",
-        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=bilimkurgu&yil&imdb"  to "Bilimkurgu",
-        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=dram&yil&imdb"        to "Dram",
-        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=fantastik&yil&imdb"   to "Fantastik",
-        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=gerilim&yil&imdb"     to "Gerilim",
-        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=gizem&yil&imdb"       to "Gizem",
-        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=komedi&yil&imdb"      to "Komedi",
-        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=korku&yil&imdb"       to "Korku",
-        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=macera&yil&imdb"      to "Macera",
-        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=romantik&yil&imdb"    to "Romantik",
-        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=savas&yil&imdb"       to "Savaş",
-        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=suc&yil&imdb"         to "Suç",
-        "/dizi-arsivi/page/SAYFA/?tur%5B0%5D=tarih&yil&imdb"       to "Tarih",
-        "/__tanilama"                                            to "Tanılama (geçici)",
+        "/" to "Son Eklenen Bölümler",
+        "/dizi-arsivi/page/SAYFA/?ulke=T%C3%BCrkiye" to "Yerli",
+        "/dizi-arsivi/page/SAYFA/?tur=Aile" to "Aile",
+        "/dizi-arsivi/page/SAYFA/?tur=Aksiyon" to "Aksiyon",
+        "/dizi-arsivi/page/SAYFA/?tur=Animasyon" to "Animasyon",
+        "/dizi-arsivi/page/SAYFA/?tur=Belgesel" to "Belgesel",
+        "/dizi-arsivi/page/SAYFA/?tur=Bilim%20Kurgu" to "Bilimkurgu",
+        "/dizi-arsivi/page/SAYFA/?tur=Dram" to "Dram",
+        "/dizi-arsivi/page/SAYFA/?tur=Fantastik" to "Fantastik",
+        "/dizi-arsivi/page/SAYFA/?tur=Gerilim" to "Gerilim",
+        "/dizi-arsivi/page/SAYFA/?tur=Gizem" to "Gizem",
+        "/dizi-arsivi/page/SAYFA/?tur=Komedi" to "Komedi",
+        "/dizi-arsivi/page/SAYFA/?tur=Korku" to "Korku",
+        "/dizi-arsivi/page/SAYFA/?tur=Macera" to "Macera",
+        "/dizi-arsivi/page/SAYFA/?tur=Romantik" to "Romantik",
+        "/dizi-arsivi/page/SAYFA/?tur=Sava%C5%9F" to "Savaş",
+        "/dizi-arsivi/page/SAYFA/?tur=Su%C3%A7" to "Suç",
+        "/dizi-arsivi/page/SAYFA/?tur=Tarih" to "Tarih",
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse = withSource { base ->
-        if (request.data == "/__tanilama" && page == 1) {
-            return@withSource runDiagnostics(base, request.name)
-        }
         val rawPath = request.data.replace("SAYFA", "$page")
         val url = if (request.data == "/" && page > 1) {
             "${base.trimEnd('/')}/page/$page/"
@@ -251,7 +251,8 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
                     document = browserDoc
                     home = browserResults
                 }
-            }.onFailure { Log.w(TAG, "Tarayıcı tekrar denemesi başarısız (${request.name}): ${it.message}") }
+            }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it
+                Log.w(TAG, "Tarayıcı tekrar denemesi başarısız (${request.name})") }
         }
 
         if (home.isEmpty() && page == 1) {
@@ -259,71 +260,6 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         }
 
         newHomePageResponse(request.name, home, hasNext = home.isNotEmpty())
-    }
-
-    /** Geçici tanılama: sonuçlar ana sayfadaki "Tanılama" satırında kart başlığı olarak görünür. */
-    private suspend fun runDiagnostics(base: String, rowName: String): HomePageResponse {
-        val items = mutableListOf<SearchResponse>()
-        var seq = 0
-        fun add(text: String) {
-            seq++
-            items.add(
-                newTvSeriesSearchResponse("T$seq ${text.take(140)}", "$base/__tanilama-$seq", TvType.TvSeries) {
-                    this.posterUrl = null
-                }
-            )
-        }
-
-        fun counts(html: String, url: String): String {
-            val doc = Jsoup.parse(html, url)
-            return "len=${html.length} title=${doc.title().take(28)}" +
-                " poster=${doc.select("article.article-series-poster").size}" +
-                " epCard=${doc.select("article.article-episode-card").size}" +
-                " serSmall=${doc.select("article.article-series-small-grid").size}" +
-                " epSmall=${doc.select("article.article-episode-small-grid").size}" +
-                " detailed=${doc.select("article.detailed-article").size}" +
-                " gridBox=${doc.select("article.grid-box").size}" +
-                " dizilerLink=${doc.select("a[href*='/diziler/']").size}"
-        }
-
-        val homeUrl = "${base.trimEnd('/')}/"
-        runCatching { add("AnaSayfa(normal): " + counts(fetchText(homeUrl, base), homeUrl)) }
-            .onFailure { add("AnaSayfa(normal) HATA: ${it.message?.take(110)}") }
-
-        val archiveUrl = resolveTargetUrl(base, "/dizi-arsivi/page/1/?ulke%5B0%5D=turkiye&yil&imdb")
-        runCatching { add("ArsivYerli(normal): " + counts(fetchText(archiveUrl, base), archiveUrl)) }
-            .onFailure { add("ArsivYerli(normal) HATA: ${it.message?.take(110)}") }
-
-        runCatching { add("ArsivYerli(tarayici): " + counts(fetchText(archiveUrl, base, forceBrowser = true), archiveUrl)) }
-            .onFailure { add("ArsivYerli(tarayici) HATA: ${it.message?.take(110)}") }
-
-        val posterUrl = "${base.trimEnd('/')}/wp-content/uploads/afisler/amandaland-200x290.jpg"
-        runCatching {
-            val coilHeaders = mapOf("User-Agent" to USER_AGENT) + imageHeaders(base)
-            val res = app.get(posterUrl, headers = coilHeaders, timeout = 20L)
-            add(
-                "AfisCoil HTTP=${res.code} tip=${res.headers["Content-Type"]} uz=${res.headers["Content-Length"]}" +
-                    " cookieVar=${coilHeaders.containsKey("Cookie")}"
-            )
-        }.onFailure { add("AfisCoil HATA: ${it.message?.take(110)}") }
-
-        runCatching {
-            val r = BrowserFetcher.fetch(posterUrl)
-            add("AfisTarayici HTTP=${r.status} govdeUz=${r.body.length}")
-        }.onFailure { add("AfisTarayici HATA: ${it.message?.take(110)}") }
-
-        val detailUrl = resolveTargetUrl(base, "/diziler/fool-night/")
-        runCatching {
-            val doc = Jsoup.parse(fetchText(detailUrl, base), detailUrl)
-            add(
-                "Detay len=${doc.html().length} h1=${doc.selectFirst("h1")?.text()?.take(24)}" +
-                    " sezonLink=${doc.select("div#seasons-list a").size}" +
-                    " bolumLink=${doc.select("a[href*='-bolum-izle']").size}" +
-                    " videoArea=${doc.select("div#video-area iframe").size}"
-            )
-        }.onFailure { add("Detay HATA: ${it.message?.take(110)}") }
-
-        return newHomePageResponse(rowName, items, hasNext = false)
     }
 
     private fun collectResults(
@@ -482,59 +418,31 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         }
         val trailer = document.selectFirst("div.tv-overview iframe")?.attr("src")
 
-        val episodeList = mutableListOf<Episode>()
-        val seasonLinks = document.select("div#seasons-list a")
-        if (seasonLinks.isNotEmpty()) {
-            seasonLinks.forEach { seasonLink ->
-                val seasonUrl = fixAbsolute(base, seasonLink.attr("href")) ?: return@forEach
-                val epDoc = try {
-                    Jsoup.parse(fetchText(seasonUrl, base, referer = targetUrl), seasonUrl)
-                } catch (e: Exception) {
-                    Log.w(TAG, "Sezon yüklenemedi ($seasonUrl): ${e.message}")
-                    return@forEach
-                }
+        val found = linkedMapOf<String, DiziBoxEpisode>()
+        fun collectEpisodes(doc: org.jsoup.nodes.Document, pageUrl: String, defaultSeason: Int = 1) {
+            DiziBoxHtml.episodes(doc, pageUrl, base, defaultSeason).forEach { found.putIfAbsent(it.url, it) }
+        }
+        collectEpisodes(document, targetUrl)
 
-                epDoc.select("article.grid-box").forEach ep@{ epElem ->
-                    val epLink = epElem.selectFirst("div.post-title a") ?: return@ep
-                    val epTitle = epLink.text().trim()
-                    val epHref = fixAbsolute(base, epLink.attr("href")) ?: return@ep
-                    val epSeason = Regex("""(\d+)\.\s*Sezon""", RegexOption.IGNORE_CASE).find(epTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 1
-                    val epEpisode = Regex("""(\d+)\.\s*Bölüm""", RegexOption.IGNORE_CASE).find(epTitle)?.groupValues?.get(1)?.toIntOrNull()
-
-                    if (episodeList.none { it.data == epHref }) {
-                        episodeList.add(newEpisode(epHref) {
-                            this.name = epTitle
-                            this.season = epSeason
-                            this.episode = epEpisode
-                        })
-                    }
-                }
+        // Bazı temalarda sezonlar ayrı sayfalara bağlanır, bazılarında bölümler aynı HTML içindedir.
+        DiziBoxHtml.seasons(document, targetUrl, base).forEach { (seasonUrl, number) ->
+            try {
+                val seasonDoc = Jsoup.parse(fetchText(seasonUrl, base, referer = targetUrl), seasonUrl)
+                collectEpisodes(seasonDoc, seasonUrl, number)
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Sezon yüklenemedi: $number")
             }
         }
-
-        if (episodeList.isEmpty()) {
-            // Yedek: detay sayfasındaki bölüm bağlantılarını doğrudan topla (farklı tema işaretlemesi).
-            document.select("article.grid-box div.post-title a, a[href*='-bolum-izle'], a[href*='/bolum/']").forEach { epLink ->
-                val epHref = fixAbsolute(base, epLink.attr("href")) ?: return@forEach
-                val epText = epLink.text().trim().ifEmpty { epLink.attr("title").trim() }
-                val fromHref = Regex("""(\d+)-sezon-(\d+)-bolum""", RegexOption.IGNORE_CASE).find(epHref)
-                val epSeason = Regex("""(\d+)\.\s*Sezon""", RegexOption.IGNORE_CASE).find(epText)?.groupValues?.get(1)?.toIntOrNull()
-                    ?: fromHref?.groupValues?.get(1)?.toIntOrNull() ?: 1
-                val epEpisode = Regex("""(\d+)\.\s*Bölüm""", RegexOption.IGNORE_CASE).find(epText)?.groupValues?.get(1)?.toIntOrNull()
-                    ?: fromHref?.groupValues?.get(2)?.toIntOrNull()
-                val epName = epText.ifEmpty { epHref.substringAfterLast('/').trimEnd('/') }
-                if (epName.length >= 2 && episodeList.none { it.data == epHref }) {
-                    episodeList.add(newEpisode(epHref) {
-                        this.name = epName
-                        this.season = epSeason
-                        this.episode = epEpisode
-                    })
-                }
+        val episodeList = found.values.map { ep ->
+            newEpisode(ep.url) {
+                this.name = ep.name
+                this.season = ep.season
+                this.episode = ep.episode
             }
-        }
-
-        if (episodeList.isEmpty() && document.selectFirst("div#video-area iframe") != null) {
-            // Ana sayfadan doğrudan bölüm bağlantısı geldiyse oynatılabilir tek bölüm olarak ekle.
+        }.toMutableList()
+        if (episodeList.isEmpty() && document.selectFirst("#video-area iframe, .video-area iframe") != null) {
             episodeList.add(newEpisode(targetUrl) {
                 this.name = title
                 this.season = 1
