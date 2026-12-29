@@ -3,7 +3,6 @@ package com.personalrepo.dizipal
 import android.util.Log
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
-import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorApi
 import com.lagradost.cloudstream3.utils.ExtractorLink
@@ -23,8 +22,6 @@ class DizipalPlayer : ExtractorApi() {
     override var mainUrl = "dplayer82.site"
     override val requiresReferer = true
 
-    private val cloudflareKiller by lazy { CloudflareKiller() }
-
     private suspend fun fetchWithFallback(url: String, referer: String?, headers: Map<String, String>): String {
         return try {
             val res = app.get(url, referer = referer, headers = headers, timeout = 15L)
@@ -37,12 +34,10 @@ class DizipalPlayer : ExtractorApi() {
             } else {
                 BrowserFetcher.fetch(url).body
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
-            try {
-                app.get(url, referer = referer, headers = headers, interceptor = cloudflareKiller).text
-            } catch (_: Exception) {
-                BrowserFetcher.fetch(url).body
-            }
+            BrowserFetcher.fetch(url).body
         }
     }
 

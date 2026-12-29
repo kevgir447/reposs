@@ -17,7 +17,6 @@ import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.base64Decode
 import com.lagradost.cloudstream3.mainPageOf
-import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.cloudstream3.network.WebViewResolver
 import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.cloudstream3.newHomePageResponse
@@ -54,7 +53,6 @@ class HDFilmCehennemiProvider : DynamicMainAPI(SPEC) {
     override var sequentialMainPageDelay = 120L
     override var sequentialMainPageScrollDelay = 120L
 
-    private val cloudflareKiller by lazy { CloudflareKiller() }
     private val browserHosts: ConcurrentHashMap<String, Long> = ConcurrentHashMap()
 
     private fun isBrowserHost(host: String): Boolean {
@@ -92,20 +90,6 @@ class HDFilmCehennemiProvider : DynamicMainAPI(SPEC) {
             }
             if (res.code != 403 && res.code != 503 && !looksLikeChallenge(res.code, res.headers["Cf-Mitigated"], text)) {
                 throw IOException("HDFilmCehennemi HTTP ${res.code}: $url")
-            }
-            try {
-                val cfRes = app.get(
-                    url,
-                    headers = headers,
-                    interceptor = cloudflareKiller,
-                    timeout = 25L
-                )
-                val cfText = cfRes.text
-                if (cfRes.code in 200..299 && !looksLikeChallenge(cfRes.code, cfRes.headers["Cf-Mitigated"], cfText)) {
-                    return cfText
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "CloudflareKiller başarısız, BrowserFetcher'a geçiliyor: ${e.message}")
             }
             Log.w(TAG, "Doğrudan istek ${res.code} ile engellendi, tarayıcıya geçiliyor: $host")
             markBrowserHost(host)
