@@ -199,7 +199,8 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
             "User-Agent" to (WebViewResolver.webViewUserAgent ?: FALLBACK_USER_AGENT),
         )
         val cookie = runCatching { android.webkit.CookieManager.getInstance().getCookie(base) }.getOrNull()
-        if (!cookie.isNullOrBlank()) headers["Cookie"] = cookie
+        // Yalnızca cf_clearance gönderilir; alakasız/eski çerezler Cloudflare'da uyumsuzluk yapıp afişi engelleyebilir.
+        if (!cookie.isNullOrBlank() && cookie.contains("cf_clearance")) headers["Cookie"] = cookie
         return headers
     }
 
@@ -276,19 +277,27 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         document.select("article.detailed-article").forEach { add(it.toMainPageResult(base, headers)) }
 
         if (home.isEmpty()) {
+            document.select(
+                "article.article-series-poster, article.article-episode-card, " +
+                    "article.article-series-small-grid, article.article-episode-small-grid"
+            ).forEach { add(it.toHomeCardResult(base, headers)) }
+        }
+
+        if (home.isEmpty()) {
             document.select("article.grid-box").forEach { add(it.toGridResult(base, headers)) }
         }
 
         // Fallback: DiziBox tema sınıfı değiştiyse görselli dizi/bölüm kartlarını yakala.
         if (home.isEmpty()) {
-            document.select("article a[href], div.poster a[href], div.item a[href], a.poster[href]").forEach { link ->
+            document.select("article a[href], div.poster a[href], div.item a[href], a.poster[href], a[href*='/diziler/']").forEach { link ->
                 val href = fixAbsolute(base, link.attr("href")) ?: return@forEach
                 if (EXCLUDED_PATH_PARTS.any { href.contains(it, ignoreCase = true) }) return@forEach
                 if (!href.startsWith(base.trimEnd('/'))) return@forEach
-                val root = link.parent() ?: link
+                val root = link.parents().firstOrNull { it.tagName() == "article" } ?: link.parent() ?: link
                 val img = link.selectFirst("img") ?: root.selectFirst("img") ?: return@forEach
                 val title = link.attr("title").trim()
                     .ifEmpty { link.selectFirst("h2, h3, h4, span.title, div.post-title")?.text()?.trim().orEmpty() }
+                    .ifEmpty { root.selectFirst("h3, h4, .post-title, .tv-title, .poster-title")?.text()?.trim().orEmpty() }
                     .ifEmpty { img.attr("alt").trim() }
                     .ifEmpty { link.text().trim() }
                 if (title.length < 2 || title.length > 140) return@forEach
@@ -379,14 +388,20 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         val targetUrl = resolveTargetUrl(base, url)
         val document = Jsoup.parse(fetchText(targetUrl, base), targetUrl)
 
-        val title = document.selectFirst("div.tv-overview h1 a")?.text()?.trim()
-            ?: document.selectFirst("h1")?.text()?.trim()
+        val title = document.selectFirst("div.tv-overview h1 a")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: document.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: document.selectFirst("meta[property=og:title]")?.attr("content")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: document.title().substringBefore(" - DiziBOX").substringBefore(" - Dizibox")
+                .substringBefore(" izle").trim().takeIf { it.isNotEmpty() }
             ?: return@withSource null
         val posterImg = document.selectFirst("div.tv-overview figure img")
+            ?: document.selectFirst("img.afis, img.main-cover, img.wp-post-image")
         val poster = fixAbsolute(
             base,
             usableImageUrl(posterImg?.attr("data-src")) ?: usableImageUrl(posterImg?.attr("src"))
         )?.let { upgradedPosterUrl(it) }
+            ?: fixAbsolute(base, usableImageUrl(document.selectFirst("meta[property=og:image]")?.attr("content")))
+                ?.let { upgradedPosterUrl(it) }
         val description = document.selectFirst("div.tv-story p")?.text()?.trim()
         val year = document.selectFirst("a[href*='/yil/']")?.text()?.trim()?.toIntOrNull()
         val tags = document.select("a[href*='/tur/']").map { it.text().trim() }.filter { it.isNotEmpty() }
@@ -425,7 +440,30 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
                     }
                 }
             }
-        } else if (document.selectFirst("div#video-area iframe") != null) {
+        }
+
+        if (episodeList.isEmpty()) {
+            // Yedek: detay sayfasındaki bölüm bağlantılarını doğrudan topla (farklı tema işaretlemesi).
+            document.select("article.grid-box div.post-title a, a[href*='-bolum-izle'], a[href*='/bolum/']").forEach { epLink ->
+                val epHref = fixAbsolute(base, epLink.attr("href")) ?: return@forEach
+                val epText = epLink.text().trim().ifEmpty { epLink.attr("title").trim() }
+                val fromHref = Regex("""(\d+)-sezon-(\d+)-bolum""", RegexOption.IGNORE_CASE).find(epHref)
+                val epSeason = Regex("""(\d+)\.\s*Sezon""", RegexOption.IGNORE_CASE).find(epText)?.groupValues?.get(1)?.toIntOrNull()
+                    ?: fromHref?.groupValues?.get(1)?.toIntOrNull() ?: 1
+                val epEpisode = Regex("""(\d+)\.\s*Bölüm""", RegexOption.IGNORE_CASE).find(epText)?.groupValues?.get(1)?.toIntOrNull()
+                    ?: fromHref?.groupValues?.get(2)?.toIntOrNull()
+                val epName = epText.ifEmpty { epHref.substringAfterLast('/').trimEnd('/') }
+                if (epName.length >= 2 && episodeList.none { it.data == epHref }) {
+                    episodeList.add(newEpisode(epHref) {
+                        this.name = epName
+                        this.season = epSeason
+                        this.episode = epEpisode
+                    })
+                }
+            }
+        }
+
+        if (episodeList.isEmpty() && document.selectFirst("div#video-area iframe") != null) {
             // Ana sayfadan doğrudan bölüm bağlantısı geldiyse oynatılabilir tek bölüm olarak ekle.
             episodeList.add(newEpisode(targetUrl) {
                 this.name = title
@@ -518,6 +556,7 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         var emitted = 0
 
         val mainIframe = document.selectFirst("div#video-area iframe")?.attr("src")
+            ?: document.selectFirst("#video-area iframe, .video-area iframe, iframe[src*='/player/'], iframe[src*='embed']")?.attr("src")
         if (!mainIframe.isNullOrBlank()) {
             runCatching {
                 iframeDecode(base, targetUrl, mainIframe, subtitleCallback) { link ->
@@ -535,7 +574,9 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
 
             try {
                 val subDoc = Jsoup.parse(fetchText(altUrl, base, referer = targetUrl), altUrl)
-                val altIframe = subDoc.selectFirst("div#video-area iframe")?.attr("src") ?: return@forEach
+                val altIframe = subDoc.selectFirst("div#video-area iframe")?.attr("src")
+                    ?: subDoc.selectFirst("#video-area iframe, .video-area iframe, iframe[src*='/player/'], iframe[src*='embed']")?.attr("src")
+                    ?: return@forEach
                 iframeDecode(base, altUrl, altIframe, subtitleCallback) { link ->
                     emitted++
                     callback(link)
