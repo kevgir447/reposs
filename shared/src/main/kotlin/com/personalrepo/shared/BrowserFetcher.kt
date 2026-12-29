@@ -29,6 +29,9 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.IOException
@@ -196,12 +199,12 @@ object BrowserFetcher {
         }
 
         try {
-            return withTimeout(timeoutMs) { result.await() }
-        } catch (e: TimeoutCancellationException) {
+            return withTimeoutOrNull(timeoutMs) { result.await() }
+                ?: throw IOException("Tarayıcı isteği zaman aşımına uğradı.")
+        } finally {
             pending.remove(id)
             chunkStore.remove(id)
             chunkMeta.remove(id)
-            throw IOException("tarayıcı isteği zaman aşımına uğradı: $url")
         }
     }
 
@@ -212,6 +215,7 @@ object BrowserFetcher {
             val context = appContext ?: throw IOException("BrowserFetcher.init() çağrılmadı")
             val waiter = CompletableDeferred<Unit>()
             main.post {
+                if (!waiter.isActive) return@post
                 try {
                     val wv = webView ?: createWebView(context).also { webView = it }
                     pageWaiter = waiter
@@ -275,6 +279,8 @@ object BrowserFetcher {
                 }
             } catch (e: TimeoutCancellationException) {
                 if (pageWaiter === waiter) pageWaiter = null
+                waiter.cancel()
+                currentCoroutineContext().ensureActive()
                 throw IOException(
                     "Site tarayıcıda da açılamadı (Cloudflare doğrulaması geçilemedi). " +
                         "Eklenti ayarlarından 'Doğrula (WebView)' ile doğrulamayı tamamlayıp yeniden deneyin. " +
@@ -282,6 +288,7 @@ object BrowserFetcher {
                 )
             } catch (e: CancellationException) {
                 if (pageWaiter === waiter) pageWaiter = null
+                waiter.cancel()
                 throw e
             } catch (e: Throwable) {
                 if (pageWaiter === waiter) pageWaiter = null

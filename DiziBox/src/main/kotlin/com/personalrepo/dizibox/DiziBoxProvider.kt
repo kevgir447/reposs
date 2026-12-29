@@ -39,13 +39,7 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -217,45 +211,8 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         return headers
     }
 
-    private val genreCache = ConcurrentHashMap<String, Pair<Long, Set<String>>>()
-    private val genreLocks = ConcurrentHashMap<String, Mutex>()
-    private val genreRequests = Semaphore(3)
-
-    private suspend fun verifiedGenres(url: String, base: String): Set<String> {
-        fun cached(): Set<String>? = genreCache[url]?.takeIf {
-            System.currentTimeMillis() - it.first in 0 until GENRE_CACHE_MS
-        }?.second
-        cached()?.let { return it }
-        return genreLocks.getOrPut(url) { Mutex() }.withLock {
-            cached()?.let { return@withLock it }
-            try {
-                val genres = genreRequests.withPermit {
-                    DiziBoxHtml.genres(Jsoup.parse(fetchText(url, base), url))
-                }
-                if (genres.isNotEmpty()) {
-                    if (genreCache.size > 1500) genreCache.clear()
-                    genreCache[url] = System.currentTimeMillis() to genres
-                }
-                genres
-            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Dizinin tür bilgisi alınamadı")
-                emptySet()
-            }
-        }
-    }
-
-    private suspend fun filterByGenre(
-        candidates: List<SearchResponse>, genre: String, base: String
-    ): List<SearchResponse> = coroutineScope {
-        candidates.map { item ->
-            async {
-                val tags = verifiedGenres(item.url, base)
-                item.takeIf { genre in tags }
-            }
-        }.awaitAll().filterNotNull()
-    }
+    @Volatile private var retryMainPageAfter = 0L
+    private val categorySignatures = ConcurrentHashMap<String, Set<String>>()
 
     override val mainPage = mainPageOf(
         "/" to "Son Eklenen Bölümler",
@@ -278,39 +235,59 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         "/tur/tarih/page/SAYFA/" to "Tarih",
     )
 
-    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse = withSource { base ->
-        val genre = Regex("""^/tur/([^/]+)/""").find(request.data)?.groupValues?.get(1)
-        if (genre != null) {
-            val archive = "${base.trimEnd('/')}/dizi-arsivi/page/$page/?tur%5B0%5D=$genre&yil&imdb"
-            val taxonomy = "${base.trimEnd('/')}/tur/$genre/" + if (page > 1) "page/$page/" else ""
-            var lastError: Exception? = null
-            var hasNext = false
-            for (url in listOf(archive, taxonomy)) {
-                try {
-                    val doc = Jsoup.parse(fetchText(url, base), url)
-                    val candidates = collectResults(doc, base, false, genre)
-                    hasNext = hasNext || candidates.isNotEmpty()
-                    val verified = filterByGenre(candidates, genre, base)
-                    if (verified.isNotEmpty()) {
-                        return@withSource newHomePageResponse(request.name, verified, hasNext = hasNext)
-                    }
-                } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    lastError = e
-                    Log.w(TAG, "Kategori isteği başarısız: $genre")
-                }
-            }
-            if (!hasNext && lastError != null) throw lastError
-            return@withSource newHomePageResponse(request.name, emptyList(), hasNext = hasNext)
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        if (System.currentTimeMillis() < retryMainPageAfter) {
+            throw ErrorLoadingException("DiziBox erişimi zaman aşımına uğradı. Biraz sonra yeniden deneyin.")
         }
-
-        val rawPath = request.data.replace("SAYFA", "$page")
-        val url = if (request.data == "/" && page > 1) "${base.trimEnd('/')}/page/$page/"
-            else resolveTargetUrl(base, rawPath)
-        val doc = Jsoup.parse(fetchText(url, base), url)
-        val home = collectResults(doc, base, request.data == "/")
-        newHomePageResponse(request.name, home, hasNext = home.isNotEmpty())
+        val response = withTimeoutOrNull(MAIN_PAGE_TIMEOUT_MS) {
+            withSource { base ->
+                val genre = Regex("""^/tur/([^/]+)/""").find(request.data)?.groupValues?.get(1)
+                val path = when {
+                    genre != null -> "/dizi-arsivi/page/$page/?tur%5B0%5D=$genre&yil&imdb"
+                    request.data == "/" && page > 1 -> "/page/$page/"
+                    else -> request.data.replace("SAYFA", "$page")
+                }
+                val url = resolveTargetUrl(base, path)
+                val doc = Jsoup.parse(fetchText(url, base), url)
+                val cards = collectResults(doc, base, request.data == "/", genre)
+                if (genre != null) {
+                    val key = "$genre:$page"
+                    fun isDuplicate(items: List<SearchResponse>): Boolean {
+                        val signature = items.map { it.url }.toSet()
+                        return signature.size >= 5 && categorySignatures.any { (other, urls) ->
+                            other != key && other.substringAfter(':') == "$page" && urls == signature
+                        }
+                    }
+                    var selected: List<SearchResponse> = cards
+                    if (isDuplicate(selected)) {
+                        val alternate = "${base.trimEnd('/')}/tur/$genre/" + if (page > 1) "page/$page/" else ""
+                        selected = try {
+                            withTimeoutOrNull(ALTERNATE_TIMEOUT_MS) {
+                                collectResults(Jsoup.parse(fetchText(alternate, base), alternate), base, false, genre)
+                            }.orEmpty()
+                        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                        if (isDuplicate(selected)) selected = emptyList()
+                        if (selected.isEmpty()) Log.w(TAG, "Kaynak aynı kategori listesini döndürdü: $genre")
+                    }
+                    val signature = selected.map { it.url }.toSet()
+                    if (signature.isNotEmpty()) {
+                        if (categorySignatures.size > 100) categorySignatures.clear()
+                        categorySignatures[key] = signature
+                    }
+                    return@withSource newHomePageResponse(request.name, selected, hasNext = selected.isNotEmpty())
+                }
+                newHomePageResponse(request.name, cards, hasNext = cards.isNotEmpty())
+            }
+        }
+        if (response == null) {
+            retryMainPageAfter = System.currentTimeMillis() + MAIN_PAGE_COOLDOWN_MS
+            throw ErrorLoadingException("DiziBox zaman aşımına uğradı. Eklenti ayarlarından WebView doğrulamasını deneyin.")
+        }
+        return response
     }
 
     private fun collectResults(
@@ -733,7 +710,9 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
 
     companion object {
         private const val TAG = "DiziBox"
-        private const val GENRE_CACHE_MS = 6 * 60 * 60_000L
+        private const val ALTERNATE_TIMEOUT_MS = 6_000L
+        private const val MAIN_PAGE_TIMEOUT_MS = 20_000L
+        private const val MAIN_PAGE_COOLDOWN_MS = 30_000L
         private const val HTTP_TIMEOUT_S = 15L
         private const val BROWSER_HOST_TTL_MS = 15 * 60_000L
         private const val FALLBACK_USER_AGENT =
