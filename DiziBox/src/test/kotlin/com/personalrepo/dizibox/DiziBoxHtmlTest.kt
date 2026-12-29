@@ -9,6 +9,18 @@ class DiziBoxHtmlTest {
     private val page = "$base/dizi/example/"
 
     @Test
+    fun readsSeriesGenresWithoutNavigation() {
+        val doc = Jsoup.parse("""
+            <nav><a href="/tur/aksiyon/">Aksiyon</a></nav>
+            <div class="tv-overview">
+              <a href="/tur/dram/">Dram</a><a href="/tur/komedi/">Komedi</a>
+            </div>
+            <footer><a href="/tur/korku/">Korku</a></footer>
+        """.trimIndent())
+        assertEquals(setOf("dram", "komedi"), DiziBoxHtml.genres(doc))
+    }
+
+    @Test
     fun readsPlayerOptionsAndPreservesEncodedQueries() {
         val url = "$base/show-1-sezon-1-bolum/"
         val doc = Jsoup.parse("""

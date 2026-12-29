@@ -24,6 +24,7 @@ import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
+import com.lagradost.cloudstream3.utils.getAndUnpack
 import com.lagradost.cloudstream3.utils.getQualityFromName
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
@@ -38,6 +39,13 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -209,6 +217,46 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         return headers
     }
 
+    private val genreCache = ConcurrentHashMap<String, Pair<Long, Set<String>>>()
+    private val genreLocks = ConcurrentHashMap<String, Mutex>()
+    private val genreRequests = Semaphore(3)
+
+    private suspend fun verifiedGenres(url: String, base: String): Set<String> {
+        fun cached(): Set<String>? = genreCache[url]?.takeIf {
+            System.currentTimeMillis() - it.first in 0 until GENRE_CACHE_MS
+        }?.second
+        cached()?.let { return it }
+        return genreLocks.getOrPut(url) { Mutex() }.withLock {
+            cached()?.let { return@withLock it }
+            try {
+                val genres = genreRequests.withPermit {
+                    DiziBoxHtml.genres(Jsoup.parse(fetchText(url, base), url))
+                }
+                if (genres.isNotEmpty()) {
+                    if (genreCache.size > 1500) genreCache.clear()
+                    genreCache[url] = System.currentTimeMillis() to genres
+                }
+                genres
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Dizinin tür bilgisi alınamadı")
+                emptySet()
+            }
+        }
+    }
+
+    private suspend fun filterByGenre(
+        candidates: List<SearchResponse>, genre: String, base: String
+    ): List<SearchResponse> = coroutineScope {
+        candidates.map { item ->
+            async {
+                val tags = verifiedGenres(item.url, base)
+                item.takeIf { genre in tags }
+            }
+        }.awaitAll().filterNotNull()
+    }
+
     override val mainPage = mainPageOf(
         "/" to "Son Eklenen Bölümler",
         "/dizi-arsivi/page/SAYFA/?ulke%5B%5D=turkiye&yil&imdb" to "Yerli",
@@ -231,45 +279,37 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse = withSource { base ->
-        val rawPath = request.data.replace("SAYFA", "$page").let {
-            if (page == 1 && it.startsWith("/tur/")) it.replace("/page/1/", "/") else it
-        }
-        val url = if (request.data == "/" && page > 1) {
-            "${base.trimEnd('/')}/page/$page/"
-        } else {
-            resolveTargetUrl(base, rawPath)
-        }
-        var document = Jsoup.parse(fetchText(url, base), url)
         val genre = Regex("""^/tur/([^/]+)/""").find(request.data)?.groupValues?.get(1)
-        val canonical = document.selectFirst("link[rel=canonical]")?.attr("href")
-        if (genre != null && !canonical.isNullOrBlank()) {
-            val canonicalPath = runCatching { URI(url).resolve(canonical).path }.getOrNull()
-            if (canonicalPath != null && canonicalPath.trimEnd('/') != "/tur/$genre" && !canonicalPath.startsWith("/tur/$genre/")) {
-                Log.w(TAG, "Kategori adresi farklı bir sayfaya yönlendi: $genre")
-                return@withSource newHomePageResponse(request.name, emptyList(), hasNext = false)
-            }
-        }
-        var home = collectResults(document, base, request.data == "/", genre)
-
-        if (home.isEmpty()) {
-            // Doğrudan istek yumuşak engel (örn. 200 ile Cloudflare ara sayfası) döndürdüyse
-            // aynı sayfayı bir kez de tarayıcı içinden isteyip yeniden ayrıştır.
-            runCatching {
-                val browserText = fetchText(url, base, forceBrowser = true)
-                val browserDoc = Jsoup.parse(browserText, url)
-                val browserResults = collectResults(browserDoc, base, request.data == "/", genre)
-                if (browserResults.isNotEmpty()) {
-                    document = browserDoc
-                    home = browserResults
+        if (genre != null) {
+            val archive = "${base.trimEnd('/')}/dizi-arsivi/page/$page/?tur%5B0%5D=$genre&yil&imdb"
+            val taxonomy = "${base.trimEnd('/')}/tur/$genre/" + if (page > 1) "page/$page/" else ""
+            var lastError: Exception? = null
+            var hasNext = false
+            for (url in listOf(archive, taxonomy)) {
+                try {
+                    val doc = Jsoup.parse(fetchText(url, base), url)
+                    val candidates = collectResults(doc, base, false, genre)
+                    hasNext = hasNext || candidates.isNotEmpty()
+                    val verified = filterByGenre(candidates, genre, base)
+                    if (verified.isNotEmpty()) {
+                        return@withSource newHomePageResponse(request.name, verified, hasNext = hasNext)
+                    }
+                } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    Log.w(TAG, "Kategori isteği başarısız: $genre")
                 }
-            }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it
-                Log.w(TAG, "Tarayıcı tekrar denemesi başarısız (${request.name})") }
+            }
+            if (!hasNext && lastError != null) throw lastError
+            return@withSource newHomePageResponse(request.name, emptyList(), hasNext = hasNext)
         }
 
-        if (home.isEmpty() && page == 1) {
-            Log.w(TAG, "Boş kategori: ${request.name} url=$url title=${document.title()} len=${document.html().length}")
-        }
-
+        val rawPath = request.data.replace("SAYFA", "$page")
+        val url = if (request.data == "/" && page > 1) "${base.trimEnd('/')}/page/$page/"
+            else resolveTargetUrl(base, rawPath)
+        val doc = Jsoup.parse(fetchText(url, base), url)
+        val home = collectResults(doc, base, request.data == "/")
         newHomePageResponse(request.name, home, hasNext = home.isNotEmpty())
     }
 
@@ -483,6 +523,49 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         }
     }
 
+    private suspend fun dispatchPlayer(
+        url: String,
+        referer: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ) {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return
+        if (uri.scheme !in setOf("http", "https") || uri.host == null) return
+        suspend fun emit(media: String, mediaReferer: String) {
+            callback(newExtractorLink(
+                source = name, name = name, url = media, type = ExtractorLinkType.M3U8
+            ) {
+                this.referer = mediaReferer
+                this.quality = getQualityFromName("1080p")
+            })
+        }
+        if (uri.path.orEmpty().endsWith(".m3u8", ignoreCase = true)) {
+            emit(url, referer)
+            return
+        }
+        if (uri.host.contains("vidmoly", ignoreCase = true)) {
+            try {
+                val html = app.get(url, headers = getHeaders(referer), timeout = HTTP_TIMEOUT_S).text
+                val scripts = Jsoup.parse(html).select("script").map { it.data() }
+                val candidates = sequenceOf(html) + scripts.asSequence().mapNotNull { script ->
+                    runCatching { getAndUnpack(script) }.getOrNull()
+                }
+                for (candidate in candidates) {
+                    val normalized = candidate.replace("\\/", "/")
+                    val media = Regex("""https?://[^"'\s<>]+\.m3u8(?:\?[^"'\s<>]*)?""", RegexOption.IGNORE_CASE)
+                        .find(normalized)?.value ?: continue
+                    emit(media, url)
+                    return
+                }
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Log.w(TAG, "VidMoly oynatıcı yanıtı okunamadı")
+            }
+        }
+        loadExtractor(url, referer, subtitleCallback, callback)
+    }
+
     private suspend fun iframeDecode(
         base: String,
         refererPage: String,
@@ -501,7 +584,7 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
             }
             if (decoded != null && (decoded.startsWith("https://") || decoded.startsWith("http://") || decoded.startsWith("//"))) {
                 val destination = if (decoded.startsWith("//")) "https:$decoded" else decoded
-                loadExtractor(destination, refererPage, subtitleCallback, callback)
+                dispatchPlayer(destination, refererPage, subtitleCallback, callback)
                 return true
             }
         }
@@ -554,12 +637,12 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
                 val subFrame = subDoc.selectFirst("iframe[src]")?.attr("src")
                     ?.takeIf { it.isNotBlank() }
                     ?.let { runCatching { URI(normalized).resolve(it).toString() }.getOrNull() } ?: return false
-                loadExtractor(subFrame, "${base.trimEnd('/')}/", subtitleCallback, callback)
+                dispatchPlayer(subFrame, refererPage, subtitleCallback, callback)
                 true
             }
 
             else -> {
-                loadExtractor(iframe, "${base.trimEnd('/')}/", subtitleCallback, callback)
+                dispatchPlayer(iframe, refererPage, subtitleCallback, callback)
                 true
             }
         }
@@ -650,6 +733,7 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
 
     companion object {
         private const val TAG = "DiziBox"
+        private const val GENRE_CACHE_MS = 6 * 60 * 60_000L
         private const val HTTP_TIMEOUT_S = 15L
         private const val BROWSER_HOST_TTL_MS = 15 * 60_000L
         private const val FALLBACK_USER_AGENT =

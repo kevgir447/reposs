@@ -34,6 +34,23 @@ internal object DiziBoxHtml {
         }.getOrNull()
     }
 
+    /** Menüdeki tür bağlantılarını diziye ait etiketlerle karıştırmaz. */
+    fun genres(root: org.jsoup.nodes.Element): Set<String> {
+        val scoped = root.select(
+            ".tv-overview a[href*='/tur/'], .tv-info a[href*='/tur/'], " +
+                ".tv-info-content a[href*='/tur/'], .tv-genres a[href*='/tur/'], " +
+                ".post-info-genres a[href*='/tur/'], a[rel=tag][href*='/tur/']"
+        )
+        val links = if (scoped.isNotEmpty()) scoped else root.select("a[href*='/tur/']").filter { link ->
+            link.parents().none { it.tagName() in setOf("nav", "header", "footer", "aside") }
+        }
+        return links.mapNotNull { link ->
+            val path = runCatching { URI(link.attr("href")).path }.getOrNull() ?: return@mapNotNull null
+            path.substringAfter("/tur/", "").substringBefore("/").takeIf { it.isNotBlank() }
+                ?.lowercase(Locale.ROOT)
+        }.toSet()
+    }
+
     fun mirrors(doc: Document, pageUrl: String, base: String): List<String> {
         val result = linkedSetOf(pageUrl)
         for (option in doc.select("select.woca-linkpages-dd option[value], .video-toolbar option[value]")) {
