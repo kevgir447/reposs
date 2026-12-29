@@ -40,6 +40,10 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -52,8 +56,9 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
     override val hasQuickSearch = true
     override val supportedTypes = setOf(TvType.TvSeries)
 
-    override var sequentialMainPage = true
-    override var sequentialMainPageDelay = 120L
+    // CloudStream bütün satırları tek 120 saniyelik çağrıda bekler.
+    override var sequentialMainPage = false
+    override val getMainPageTimeoutMs: Long = 45_000L
     override var sequentialMainPageScrollDelay = 120L
 
     private val browserHosts: ConcurrentHashMap<String, Long> = ConcurrentHashMap()
@@ -211,8 +216,32 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
         return headers
     }
 
-    @Volatile private var retryMainPageAfter = 0L
+    private val homeBaseLock = Mutex()
+    private val homeRequests = Semaphore(4)
+    @Volatile private var homeBase: Pair<Long, String>? = null
+    @Volatile private var homeBaseFailureUntil = 0L
     private val categorySignatures = ConcurrentHashMap<String, Set<String>>()
+
+    private suspend fun resolveHomeBase(): String {
+        fun cached(): String? = homeBase?.takeIf {
+            System.currentTimeMillis() - it.first in 0 until 60_000L
+        }?.second
+        cached()?.let { return it }
+        return homeBaseLock.withLock {
+            cached()?.let { return@withLock it }
+            if (System.currentTimeMillis() < homeBaseFailureUntil) {
+                throw ErrorLoadingException("DiziBox kaynak adresi şu anda çözümlenemiyor.")
+            }
+            try {
+                resolveBase().also { homeBase = System.currentTimeMillis() to it }
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                homeBaseFailureUntil = System.currentTimeMillis() + 15_000L
+                throw e
+            }
+        }
+    }
 
     override val mainPage = mainPageOf(
         "/" to "Son Eklenen Bölümler",
@@ -236,58 +265,60 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        if (System.currentTimeMillis() < retryMainPageAfter) {
-            throw ErrorLoadingException("DiziBox erişimi zaman aşımına uğradı. Biraz sonra yeniden deneyin.")
-        }
-        val response = withTimeoutOrNull(MAIN_PAGE_TIMEOUT_MS) {
-            withSource { base ->
-                val genre = Regex("""^/tur/([^/]+)/""").find(request.data)?.groupValues?.get(1)
-                val path = when {
-                    genre != null -> "/dizi-arsivi/page/$page/?tur%5B0%5D=$genre&yil&imdb"
-                    request.data == "/" && page > 1 -> "/page/$page/"
-                    else -> request.data.replace("SAYFA", "$page")
-                }
-                val url = resolveTargetUrl(base, path)
-                val doc = Jsoup.parse(fetchText(url, base), url)
-                val cards = collectResults(doc, base, request.data == "/", genre)
-                if (genre != null) {
-                    val key = "$genre:$page"
-                    fun isDuplicate(items: List<SearchResponse>): Boolean {
-                        val signature = items.map { it.url }.toSet()
-                        return signature.size >= 5 && categorySignatures.any { (other, urls) ->
-                            other != key && other.substringAfter(':') == "$page" && urls == signature
+        val response = try {
+            withTimeoutOrNull(MAIN_PAGE_TIMEOUT_MS) {
+                val base = resolveHomeBase()
+                homeRequests.withPermit {
+                    val genre = Regex("""^/tur/([^/]+)/""").find(request.data)?.groupValues?.get(1)
+                    val path = when {
+                        genre != null -> "/dizi-arsivi/page/$page/?tur%5B0%5D=$genre&yil&imdb"
+                        request.data == "/" && page > 1 -> "/page/$page/"
+                        else -> request.data.replace("SAYFA", "$page")
+                    }
+                    val url = resolveTargetUrl(base, path)
+                    val doc = Jsoup.parse(fetchText(url, base), url)
+                    var cards: List<SearchResponse> = collectResults(doc, base, request.data == "/", genre)
+                    if (genre != null) {
+                        val key = "$genre:$page"
+                        fun duplicate(items: List<SearchResponse>): Boolean {
+                            val signature = items.map { it.url }.toSet()
+                            return signature.size >= 5 && categorySignatures.any { (other, urls) ->
+                                other != key && other.substringAfter(':') == "$page" && urls == signature
+                            }
+                        }
+                        if (duplicate(cards)) {
+                            val alternate = base.trimEnd('/') + "/tur/$genre/" + if (page > 1) "page/$page/" else ""
+                            cards = try {
+                                withTimeoutOrNull(ALTERNATE_TIMEOUT_MS) {
+                                    collectResults(Jsoup.parse(fetchText(alternate, base), alternate), base, false, genre)
+                                }.orEmpty()
+                            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                emptyList()
+                            }
+                            if (duplicate(cards)) cards = emptyList()
+                        }
+                        val signature = cards.map { it.url }.toSet()
+                        if (signature.isNotEmpty()) {
+                            if (categorySignatures.size > 100) categorySignatures.clear()
+                            categorySignatures[key] = signature
                         }
                     }
-                    var selected: List<SearchResponse> = cards
-                    if (isDuplicate(selected)) {
-                        val alternate = "${base.trimEnd('/')}/tur/$genre/" + if (page > 1) "page/$page/" else ""
-                        selected = try {
-                            withTimeoutOrNull(ALTERNATE_TIMEOUT_MS) {
-                                collectResults(Jsoup.parse(fetchText(alternate, base), alternate), base, false, genre)
-                            }.orEmpty()
-                        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            emptyList()
-                        }
-                        if (isDuplicate(selected)) selected = emptyList()
-                        if (selected.isEmpty()) Log.w(TAG, "Kaynak aynı kategori listesini döndürdü: $genre")
-                    }
-                    val signature = selected.map { it.url }.toSet()
-                    if (signature.isNotEmpty()) {
-                        if (categorySignatures.size > 100) categorySignatures.clear()
-                        categorySignatures[key] = signature
-                    }
-                    return@withSource newHomePageResponse(request.name, selected, hasNext = selected.isNotEmpty())
+                    newHomePageResponse(request.name, cards, hasNext = cards.isNotEmpty())
                 }
-                newHomePageResponse(request.name, cards, hasNext = cards.isNotEmpty())
             }
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Ana sayfa satırı açılamadı: " + request.name)
+            null
         }
-        if (response == null) {
-            retryMainPageAfter = System.currentTimeMillis() + MAIN_PAGE_COOLDOWN_MS
-            throw ErrorLoadingException("DiziBox zaman aşımına uğradı. Eklenti ayarlarından WebView doğrulamasını deneyin.")
+        if (response != null) return response
+        if (request.data == "/") {
+            throw ErrorLoadingException("DiziBox erişilemedi. Eklenti ayarlarından WebView doğrulamasını deneyin.")
         }
-        return response
+        return newHomePageResponse(request.name, emptyList(), hasNext = false)
     }
 
     private fun collectResults(
@@ -711,8 +742,7 @@ class DiziBoxProvider : DynamicMainAPI(SPEC) {
     companion object {
         private const val TAG = "DiziBox"
         private const val ALTERNATE_TIMEOUT_MS = 6_000L
-        private const val MAIN_PAGE_TIMEOUT_MS = 20_000L
-        private const val MAIN_PAGE_COOLDOWN_MS = 30_000L
+        private const val MAIN_PAGE_TIMEOUT_MS = 18_000L
         private const val HTTP_TIMEOUT_S = 15L
         private const val BROWSER_HOST_TTL_MS = 15 * 60_000L
         private const val FALLBACK_USER_AGENT =

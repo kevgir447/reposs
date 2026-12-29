@@ -3,7 +3,7 @@ package com.personalrepo.shared
 import com.lagradost.cloudstream3.ErrorLoadingException
 import com.lagradost.cloudstream3.MainAPI
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -15,7 +15,7 @@ abstract class DynamicMainAPI(protected val sourceSpec: SourceSpec) : MainAPI() 
     /** Çözümleme bitene dek geçerli olmayan yer tutucu; asıl adres [resolveBase] ile gelir. */
     override var mainUrl: String = "https://sources.invalid"
 
-    protected suspend fun resolveBase(force: Boolean = false): String = withContext(Dispatchers.IO) {
+    protected suspend fun resolveBase(force: Boolean = false): String = runInterruptible(Dispatchers.IO) {
         val result = SourcesRuntime.resolver.resolve(sourceSpec, force)
         val base = result.baseUrl
             ?: throw ErrorLoadingException("${sourceSpec.displayName}: ${result.message}")
