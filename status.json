@@ -1,32 +1,32 @@
 {
-  "generatedAt": "2026-12-29T10:41:09Z",
+  "generatedAt": "2026-12-30T12:27:05Z",
   "sources": {
     "dizipal": {
       "url": "https://dizipal1613.com",
-      "checkedAt": "2026-12-29T10:41:09Z",
+      "checkedAt": "2026-12-30T12:27:05Z",
       "httpStatus": 403,
       "state": "http_error",
       "error": "HTTP 403 Forbidden",
       "ok": false,
-      "responseMs": 124
+      "responseMs": 91
     },
     "hdfilmcehennemi": {
       "url": "https://www.hdfilmcehennemi.is",
-      "checkedAt": "2026-12-29T10:41:09Z",
+      "checkedAt": "2026-12-30T12:27:06Z",
       "httpStatus": 451,
       "state": "http_error",
       "error": "HTTP 451 Unavailable For Legal Reasons",
       "ok": false,
-      "responseMs": 175
+      "responseMs": 158
     },
     "dizibox": {
       "url": "https://www.dizibox.live",
-      "checkedAt": "2026-12-29T10:41:09Z",
+      "checkedAt": "2026-12-30T12:27:06Z",
       "httpStatus": 403,
       "state": "http_error",
       "error": "HTTP 403 Forbidden",
       "ok": false,
-      "responseMs": 126
+      "responseMs": 115
     }
   }
 }
